@@ -11,6 +11,7 @@ Landing moves the target branch by compare-and-swap only::
 from __future__ import annotations
 
 import logging
+import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -110,6 +111,27 @@ def local_submodule_urls(worktree: Path) -> Result[tuple[tuple[str, str], ...], 
 def is_ancestor(repo: Path, older: str, newer: str) -> bool:
     """Return True when ``older`` is an ancestor of (or equal to) ``newer``."""
     return git_ok(repo, "merge-base", "--is-ancestor", older, newer)
+
+
+def on_a_branch(repo: Path, commit: str) -> bool:
+    """Return True when some local branch of ``repo`` contains ``commit``."""
+    out = git(repo, "for-each-ref", "--count=1", "--contains", commit, "--format=%(refname)", "refs/heads")
+    return isinstance(out, Ok) and bool(out.value.strip())
+
+
+def remove_worktree(rig: Path, worktree: Path) -> Result[None, str]:
+    """Delete the linked ``worktree`` of ``rig`` and drop the rig's record of it.
+
+    ``git worktree remove`` refuses a worktree with submodules even with
+    ``--force``, so the directory is deleted and the record pruned instead.
+    The caller checks the worktree is clean first: this discards everything.
+    """
+    try:
+        shutil.rmtree(worktree)
+    except OSError as error:
+        return Err(f"could not delete {worktree}: {error}")
+    pruned = git(rig, "worktree", "prune")
+    return Ok(None) if isinstance(pruned, Ok) else pruned
 
 
 def is_clean(worktree: Path) -> Result[bool, str]:

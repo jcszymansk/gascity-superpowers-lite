@@ -410,6 +410,40 @@ def _unlanded_blockers(anchor: Bead) -> list[str]:
     ]
 
 
+def _discard_earlier_worktree(rig: Path, worktree: Path, anchor_id: str) -> Result[None, str]:
+    """Remove the worktree an earlier item of ``anchor_id`` left, so the new item starts on the current target.
+
+    An item that failed leaves its worktree behind, based on the target as it
+    was then. Reusing it would build on a stale base, and land refuses an item
+    whose target moved after it started. Uncommitted changes are never
+    discarded: they stop the item. Commits no branch holds are kept under
+    ``refs/lite/earlier/<anchor>/<time>``, as the cards of an earlier cut are.
+    """
+    common = gitops.git(worktree, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    rig_common = gitops.git(rig, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if isinstance(common, Err) or isinstance(rig_common, Err) or common.value != rig_common.value:
+        return Err(f"{worktree} exists and is not a worktree of {rig}")
+    clean = gitops.is_clean(worktree)
+    if isinstance(clean, Err):
+        return clean
+    if not clean.value:
+        return Err(f"{worktree} is left from an earlier run and has uncommitted changes; save or remove them")
+    head = gitops.rev(worktree, "HEAD")
+    if isinstance(head, Err):
+        return head
+    if not gitops.on_a_branch(rig, head.value):
+        keep_ref = f"refs/lite/earlier/{anchor_id}/{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')}"
+        kept = gitops.git(rig, "update-ref", "-m", f"lite: earlier run of {anchor_id}", keep_ref, head.value, "")
+        if isinstance(kept, Err):
+            return kept
+        log.info("kept the unlanded HEAD %s of %s as %s", head.value[:12], worktree, keep_ref)
+    removed = gitops.remove_worktree(rig, worktree)
+    if isinstance(removed, Err):
+        return removed
+    log.info("removed the worktree %s of an earlier run", worktree)
+    return Ok(None)
+
+
 def _prepare(ctx: Ctx, item: Item) -> Result[str, str]:
     rig = ctx.env.rig_root
     anchor = item.anchor
@@ -445,22 +479,15 @@ def _prepare(ctx: Ctx, item: Item) -> Result[str, str]:
     if isinstance(base, Err):
         return base
     worktree = ctx.env.city / ".gc" / "worktrees" / ctx.env.rig / anchor.bead_id
-    recorded = anchor.meta("lite.base_commit")
     if worktree.exists():
-        common = gitops.git(worktree, "rev-parse", "--path-format=absolute", "--git-common-dir")
-        rig_common = gitops.git(rig, "rev-parse", "--path-format=absolute", "--git-common-dir")
-        if isinstance(common, Err) or isinstance(rig_common, Err) or common.value != rig_common.value:
-            return Err(f"{worktree} exists and is not a worktree of {rig}")
-        if not recorded or not gitops.is_ancestor(worktree, recorded, "HEAD"):
-            return Err(f"{worktree} exists but does not descend from a recorded base commit")
-        base_commit = recorded
-        log.info("reusing worktree %s at base %s", worktree, base_commit)
-    else:
-        worktree.parent.mkdir(parents=True, exist_ok=True)
-        added = gitops.git(rig, "worktree", "add", str(worktree), "--detach", base.value)
-        if isinstance(added, Err):
-            return added
-        base_commit = base.value
+        discarded = _discard_earlier_worktree(rig, worktree, anchor.bead_id)
+        if isinstance(discarded, Err):
+            return discarded
+    worktree.parent.mkdir(parents=True, exist_ok=True)
+    added = gitops.git(rig, "worktree", "add", str(worktree), "--detach", base.value)
+    if isinstance(added, Err):
+        return added
+    base_commit = base.value
     submodules = gitops.init_submodules(worktree)
     if isinstance(submodules, Err):
         return submodules

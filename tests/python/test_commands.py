@@ -400,6 +400,77 @@ def test_prepare_worktree_bases_on_an_existing_target(world: World) -> None:
     assert world.meta(ANCHOR)["lite.base_commit"] == git(world.rig, "rev-parse", "feature/x")
 
 
+def _earlier_worktree(world: World, env: dict[str, str] | None = None) -> str:
+    """Leave the worktree an earlier, failed item would leave; return its base."""
+    prepared_before = world.claim_and_run("s-prep-old", "prepare-worktree", "prepare-worktree", env=env)
+    assert prepared_before.returncode == 0, prepared_before.stderr
+    assert world.meta("s-prep-old")["gc.outcome"] == "pass"
+    return git(world.worktree, "rev-parse", "HEAD")
+
+
+def _earlier_refs(world: World) -> list[str]:
+    listed = git(world.rig, "for-each-ref", "--format=%(refname) %(objectname)", f"refs/lite/earlier/{ANCHOR}")
+    return [line for line in listed.splitlines() if line]
+
+
+def test_prepare_worktree_replaces_an_earlier_worktree_with_one_on_the_current_target(world: World) -> None:
+    old_base = _earlier_worktree(world)
+    git(world.rig, "commit", "-q", "--allow-empty", "-m", "landed by a sibling")
+    new_base = git(world.rig, "rev-parse", "main")
+    prepared(world)
+    assert world.meta("s-prep")["gc.outcome"] == "pass"
+    assert world.meta(ANCHOR)["lite.base_commit"] == new_base != old_base
+    assert git(world.worktree, "rev-parse", "HEAD") == new_base
+    assert _earlier_refs(world) == []
+    listed = git(world.rig, "worktree", "list", "--porcelain")
+    assert listed.count(f"worktree {world.worktree}\n") == 1
+
+
+def test_prepare_worktree_keeps_the_unlanded_commits_of_an_earlier_worktree(world: World) -> None:
+    _earlier_worktree(world)
+    (world.worktree / "src" / "app.txt").write_text("half fixed\n")
+    git(world.worktree, "commit", "-q", "-am", "failed attempt")
+    unlanded = git(world.worktree, "rev-parse", "HEAD")
+    prepared(world)
+    assert world.meta("s-prep")["gc.outcome"] == "pass"
+    assert git(world.worktree, "rev-parse", "HEAD") == git(world.rig, "rev-parse", "main")
+    refs = _earlier_refs(world)
+    assert len(refs) == 1 and refs[0].endswith(f" {unlanded}")
+
+
+def test_prepare_worktree_refuses_an_earlier_worktree_with_uncommitted_changes(world: World) -> None:
+    old_base = _earlier_worktree(world)
+    (world.worktree / "notes.txt").write_text("someone's work\n")
+    result = world.claim_and_run("s-prep", "prepare-worktree", "prepare-worktree")
+    assert result.returncode == 0
+    assert world.meta("s-prep")["gc.outcome"] == "fail"
+    assert "uncommitted changes" in world.bead("s-prep")["close_reason"]
+    assert (world.worktree / "notes.txt").read_text() == "someone's work\n"
+    assert git(world.worktree, "rev-parse", "HEAD") == old_base
+
+
+def test_prepare_worktree_replaces_an_earlier_worktree_with_submodules(world: World) -> None:
+    _with_submodule(world)
+    _earlier_worktree(world, env=FILE_PROTOCOL)
+    assert (world.worktree / "lib" / "lib.txt").is_file()
+    git(world.rig, "commit", "-q", "--allow-empty", "-m", "landed by a sibling")
+    result = world.claim_and_run("s-prep", "prepare-worktree", "prepare-worktree", env=FILE_PROTOCOL)
+    assert result.returncode == 0, result.stderr
+    assert world.meta("s-prep")["gc.outcome"] == "pass", world.bead("s-prep").get("close_reason")
+    assert git(world.worktree, "rev-parse", "HEAD") == git(world.rig, "rev-parse", "main")
+    assert (world.worktree / "lib" / "lib.txt").read_text() == "from the submodule\n"
+
+
+def test_prepare_worktree_refuses_a_directory_that_is_not_a_worktree_of_the_rig(world: World) -> None:
+    world.worktree.mkdir(parents=True)
+    (world.worktree / "keep.txt").write_text("not ours\n")
+    result = world.claim_and_run("s-prep", "prepare-worktree", "prepare-worktree")
+    assert result.returncode == 0
+    assert world.meta("s-prep")["gc.outcome"] == "fail"
+    assert "is not a worktree of" in world.bead("s-prep")["close_reason"]
+    assert (world.worktree / "keep.txt").read_text() == "not ours\n"
+
+
 # --- claim -------------------------------------------------------------------------
 
 

@@ -443,6 +443,11 @@ it. Phase 1 commands: `claim`, `prepare-worktree`, `cut-card-start`, `cut-card-f
 in a file keyed by session, so later commands need no bead id. Every `bd` call passes
 `--rig $GC_RIG`, because a worktree outside the rig would make gc pick the wrong store.
 
+`prepare-worktree` always starts an item on a fresh worktree at the target's current tip. A
+worktree an earlier, failed item of the same bead left behind is deleted first, since land refuses
+an item whose target moved after it started. Uncommitted changes in it stop the item instead;
+a HEAD no branch contains is kept as `refs/lite/earlier/<bead>/<time>`.
+
 ## Ladder budgets, verdicts and reviewers
 
 Status: proposed and built 2026-11-14: logging, the budget, the three verdicts and the per-tier
