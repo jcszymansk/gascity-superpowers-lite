@@ -519,7 +519,8 @@ Verdicts the reviewer does not write:
   the same place. The anchor records `lite.blocked_on = card` (`tiers` for an item that ran out of
   tiers) and the reason whole in `lite.blocked_reason` (the executor's own words for a blocker,
   else the last verdict's reason), and the mail says no stronger tier was tried. A report written
-  before blockers had a kind counts as a work blocker.
+  before blockers had a kind counts as a work blocker. Proposed: the item waits for a repaired
+  card instead of failing (see "Card repair and resume").
 
 A tier runs up to `attempts × rounds` executor sessions and at most as many reviews. Only
 attempts that pass every check reach a reviewer.
@@ -659,6 +660,110 @@ So `done_when` runs once at each card's base, before any attempt, and must make 
 
 The cost is one `done_when` run per card (22 to 71 s in that city, minutes for a full Gradle build);
 one blocked card cost two to four executor sessions and reviews before.
+
+### Card repair and resume
+
+Status: proposed 2026-11-28, not built.
+
+A card blocker stops the ladder, but nothing lets the item go on once a human has repaired the
+card. The item fails, so:
+
+- Every later item that it blocks fails too, at `prepare-worktree` ("blocked by work that did
+  not land"), and each has to be dispatched again.
+- Dispatching the bead again cuts it again (an Opus cutter session, 27k to 42k output tokens in
+  the calibration runs) and redoes every card, including the ones that already passed. The new
+  cut may not even reproduce the repair.
+- The only other way out is the T3 gate: repair the card by hand and approve T3, which pays the
+  strongest tier for work T1 can do.
+
+Evidence, FreeNetRadio stage 5 build A (2026-11-27/28, 15 items, gcexp pinned at `b09f85f`, before
+blockers had a kind): 13 items passed at T1. In the other two, `fnr-gh0fl` and `fnr-cq0dz`, T1 and
+T2 each finished correct work and stopped on `done_when`. One check ran a `--tests` filter and
+the coverage gate in one Gradle call, which replaced the coverage data and failed the gate for
+every class but one. The other compared a path with the build's base commit, and an earlier item
+had changed that path with the owner's later agreement. Both executors named the fix. The owner
+edited each card by hand and approved T3, so Opus redid work T1 and T2 had already done. With
+`--blocker card` the two would have stopped at T1, but `fnr-gh0fl` would have failed the eight
+items after it.
+
+#### Design
+
+A card blocker parks the item at a **card gate** instead of failing it. The gate works like the
+T3 gate: the bond's `gate` var becomes `no`, `t3` or `card` (today `yes` means `t3`; old values
+keep that meaning), and `gate=card` compiles a human gate and an approval step in front of the
+next attempt, which is T1 attempt 1 of the same card. The item keeps its worktree, its passed
+cards' commits and its place in the drain, so the items after it wait instead of failing.
+
+The human repairs the card file (`<artifact dir>/cards/<n>/card.md`) and runs:
+
+    gc superpowers-lite resume --rig <rig> <bead> --reason "<what was wrong with the card>"
+
+`resume`, a human command like `approve`, checks before it closes the gate:
+
+1. The item waits at a card gate, or at the T3 gate. A T3 gate covers items blocked before
+   blockers had a kind and work blockers a human judges to be card defects, as both items above
+   were. Any other state is refused.
+2. The card parses as a sealed card (`card.parse(..., require_checklist=True)`) and keeps its
+   `id`. `kind`, `files`, `done_when` and the text may change.
+3. The card differs from the revision that blocked. An unchanged card is refused: without a
+   repair every tier stops in the same place again. For a card that was sound and an executor
+   that misjudged it, `resume --escalate` keeps the card and moves to the next tier.
+
+It then records the repair on the anchor and closes the gate. Nothing runs `done_when` inside
+`resume`: the next attempt-start runs the base check (see "Base check of done_when") for every
+resumed card, the first card included, so a repair that still fails at the base blocks again
+without an executor session and opens a new card gate.
+
+**Revisions.** A sealed card is revision 1. Each `resume` archives the blocked text as
+`cards/<n>/card.v<k>.md` and bumps `lite.card.<n>.revision` (single-card items:
+`lite.revision`). Attempt keys gain a revision part, left out while it is 1, as the other parts
+are: `v2.t1`, `v2.t1.r2`. Artifacts go to `attempts/v2.t1/`, so earlier attempts stay where
+calibration reads them. Each revision gets the full budget again from T1.
+
+**What the next attempt sees.** As with any fresh attempt (D4), the executor and the reviewer
+get the previous revision's last diff and report as context, plus the card's diff from the
+blocked revision, marked as the repair. Both items above ended with a correct diff that only a
+check rejected, so T1 starts with most of the work in view.
+
+**Recorded** on the anchor, under `<prefix>revision.<k>.`: `reason` (from `--reason`, required),
+`blocked_reason` (copied from `lite.blocked_reason`, which is then cleared), `blocked_at` (the
+attempt key that blocked), `resumed_at`, and `resumed_by` (`$USER`, or the session for an agent).
+`lite.passed_tier` and the landing record stay as they are, so a run report shows "passed at T1
+on revision 2", not "passed at T1".
+
+**The mail** for a card blocker names the card file, the executor's reason and both ways on:
+`resume` after a repair, or `abandon --rig <rig> <bead>`, which closes the gate as failed and
+fails the item as today.
+
+#### Rejected
+
+- **Dispatch the bead again.** The cut, the passed cards and the drain position are all lost.
+- **Let the cutter repair the card.** It is possible later: a cutter session gets the card, the
+  findings and the reports, and the human approves its diff instead of writing one. Both
+  examples above took a one-line change that the executors had already written out, so a session
+  would cost more than it saves. Reconsider when card repairs are common enough to count.
+- **Resume straight at the tier that blocked.** A card defect says nothing about the model. T1
+  did both items' work correctly.
+
+#### Building it
+
+1. `gate` with three values; old `yes` still read as `t3`. Ladder tests for each.
+2. A card blocker decides `gate=card` instead of blocked; mail text; `abandon`.
+3. Revisions: archive, keys with `v<k>`, artifact paths, anchor records; the base check at every
+   resumed attempt-start.
+4. `resume` with its three checks and `--escalate`, including the T3-gate case.
+5. Context for the resumed attempt: the previous revision's diff and report, and the card diff.
+
+Each step tested and committed on its own. Step 1 changes the bond vars, so drain every
+`superpowers-lite-work` convoy before bumping the pin to it.
+
+#### Open questions
+
+- Should a card gate time out and fail the item, so a forgotten gate does not hold a drain for
+  days? The T3 gate has no timeout either.
+- Card blockers skip the reviewer. An executor that calls a work problem a card defect reaches a
+  human sooner than before, which is cheap, but calibration should count card blockers per tier
+  to catch a model that uses them to avoid work.
 
 ### Logging
 
