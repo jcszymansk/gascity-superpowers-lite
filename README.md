@@ -262,12 +262,16 @@ simpletracker: `time-input`, `entry-draft` and `set-time-worked` (`tdd-feature`)
 
 ## Build documents
 
-`superpowers-lite-build` adds a `commit-docs` step between `finalize` and `publish`. It reads the
-integration branch from `gc.build.finalize_head` and commits the approved requirements, the design
-and the final report to it, under `<docs_dir>/<workflow root id>/` (`docs_dir` defaults to
-`docs/build`). The commit carries a `Bead: <id>` trailer for each source bead, so the documents
-merge together with the code and `publish` pushes both. The step moves the branch by
-compare-and-swap and fails, leaving the branch alone, if `finalize` merged or moved it.
+`superpowers-lite-build` adds a `commit-docs` step between `finalize` and `publish`. It takes the
+integration branch from the input convoy's `target` (the formula requires one) and commits the
+approved requirements, the design and the final report on top of the branch's tip, under
+`<docs_dir>/<workflow root id>/` (`docs_dir` defaults to `docs/build`). The commit carries a
+`Bead: <id>` trailer for each source bead, so the documents merge together with the code and
+`publish` pushes both. The step moves the branch by compare-and-swap and fails, leaving the branch
+alone, if the branch is missing or checked out, or moves during the step. If a finisher records
+`gc.build.finalize_head` (`<branch>@<commit>`), the step also refuses a branch that has moved past
+it. No pack writes that key today; the step required it until 2026-11-29, so it failed whenever its
+agent followed the text.
 
 ## How the borrowed step texts resolve
 

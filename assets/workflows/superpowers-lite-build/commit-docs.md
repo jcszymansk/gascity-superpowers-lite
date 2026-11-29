@@ -4,18 +4,25 @@ This step is mechanical: do not edit the documents, and move no ref other than
 the integration branch.
 
 1. Read `gc.root_bead_id` from this step bead as `ROOT`. From `ROOT`'s metadata
-   read `gc.build.finalize_head` (`<branch>@<commit>`, giving `BRANCH` and
-   `COMMIT`), `gc.build.requirements_path`, `gc.build.design_path` and
-   `gc.build.final_report_path`. `gc bd show --json` returns an object or a
-   one-element list; handle both. Read the beads tracked by convoy
-   `{{convoy_id}}`: those are the source beads. Fail this step if a value is
-   missing, a path is not a readable file, or `refs/heads/$BRANCH` in
-   `$GC_RIG_ROOT` is not `COMMIT` (finalize merged or moved the branch).
+   read `gc.build.requirements_path`, `gc.build.design_path`,
+   `gc.build.final_report_path` and, if present, `gc.build.finalize_head` as
+   `FINALIZE_HEAD` (else leave it empty: no finisher is required to write it).
+   Read convoy `{{convoy_id}}`: its `target` metadata is `BRANCH`, and the beads
+   it tracks are the source beads. `gc bd show --json` returns an object or a
+   one-element list; handle both. Fail this step if `BRANCH` or a path is
+   missing, or a path is not a readable file. Do not look for the branch
+   anywhere else.
 2. Run, with the values filled in:
 
    ```sh
    set -euo pipefail
    cd "$GC_RIG_ROOT"
+   COMMIT="$(git rev-parse --verify -q "refs/heads/$BRANCH^{commit}")" ||
+       { echo "branch $BRANCH does not exist"; exit 1; }
+   FINALIZE_HEAD="${FINALIZE_HEAD:-}"
+   if [ -n "$FINALIZE_HEAD" ] && [ "$FINALIZE_HEAD" != "$BRANCH@$COMMIT" ]; then
+       echo "finalize recorded $FINALIZE_HEAD, but $BRANCH is at $COMMIT"; exit 1
+   fi
    if git worktree list --porcelain | grep -qx "branch refs/heads/$BRANCH"; then
        echo "$BRANCH is checked out in a worktree"; exit 1
    fi
@@ -33,6 +40,8 @@ the integration branch.
    git update-ref -m "docs of $ROOT" "refs/heads/$BRANCH" "$NEW" "$COMMIT"
    ```
 
+   `COMMIT` is the branch tip when the block starts, and `update-ref` moves the
+   branch only if it is still there, so a branch moved meanwhile is left alone.
    `add -f` because ignore rules such as `build/` can match `{{docs_dir}}`.
    Write `SUBJECT` in the repository's commit style, for example
    `docs: add the requirements, design and final report of build <ROOT>`.
