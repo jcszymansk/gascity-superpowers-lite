@@ -1816,6 +1816,33 @@ def test_land_and_close_anchor(world: World) -> None:
     assert closed.returncode == 0, closed.stderr
     assert world.bead(ANCHOR)["status"] == "closed"
     assert world.meta("s-close")["gc.outcome"] == "pass"
+    assert world.meta(ANCHOR)["lite.approved_attempt"] == "t1"
+    summary = world.artifacts / "summary.md"
+    assert world.meta(ANCHOR)["gc.implementation.summary_path"] == str(summary)
+    text = summary.read_text()
+    base = world.meta(ANCHOR)["lite.base_commit"]
+    assert f"st-1 (fix the app) landed {head} on `lite/st-1`, from {base}." in text
+    assert "It was done as 1 card, approved at t1." in text
+    assert "### passed at t1\n\nThe app prints fixed." in text
+    assert "- `src/app.txt`" in text
+    assert "### passed at t1: approved attempt t1" in text
+    assert "| `grep -q fixed src/app.txt` | pass |" in text
+    assert "Every card's done_when commands passed" in text
+
+
+def test_close_anchor_still_closes_when_the_summary_cannot_be_written(world: World) -> None:
+    sealed(world)
+    attempted(world, "t1", "fixed\n")
+    assert verified(world, "t1").returncode == 0
+    assert world.run("verdict", "approve").returncode == 0
+    assert world.claim_and_run("s-land", "land", "land").returncode == 0
+    (world.card_dir() / "card.md").unlink()
+    closed = world.claim_and_run("s-close", "close-anchor", "close-anchor")
+    assert closed.returncode == 0, closed.stderr
+    assert world.bead(ANCHOR)["status"] == "closed"
+    meta = world.meta(ANCHOR)
+    assert "gc.implementation.summary_path" not in meta and "card 1 of 1" in meta["lite.summary_error"]
+    assert not (world.artifacts / "summary.md").exists()
 
 
 def test_verify_restores_the_worktree_that_done_when_dirtied_so_land_succeeds(world: World) -> None:
@@ -1898,6 +1925,22 @@ def pass_first_card(world: World) -> str:
     approved = world.run("verdict", "approve")
     assert approved.returncode == 0, approved.stderr
     return world.meta("s-att-c1")["lite.attempt_commit"]
+
+
+def test_a_landed_item_of_two_cards_is_summarised_card_by_card(world: World) -> None:
+    sealed_two(world)
+    pass_first_card(world)
+    attempted(world, "t1", "fixed polished\n", name="s-att-c2")
+    assert verified(world, "t1", name="s-ver-c2").returncode == 0
+    assert world.run("verdict", "approve").returncode == 0
+    assert world.claim_and_run("s-land", "land", "land").returncode == 0
+    assert world.claim_and_run("s-close", "close-anchor", "close-anchor").returncode == 0
+    text = (world.artifacts / "summary.md").read_text()
+    assert "It was done as 2 cards, approved at t1, t1." in text
+    assert "### Card 1 of 2: passed at t1\n\nThe app prints fixed." in text
+    assert "### Card 2 of 2: passed at t1\n\nThe app prints fixed and polished." in text
+    assert "| `grep -q polished src/app.txt` | pass |" in text
+    assert world.meta(ANCHOR)["lite.card.2.approved_attempt"] == "t1"
 
 
 def test_cut_card_finish_seals_several_drafts_in_order(world: World) -> None:

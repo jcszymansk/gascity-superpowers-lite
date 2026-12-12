@@ -129,7 +129,11 @@ Each bead becomes one item, run by the pack's own agents, each step in a fresh s
    would get the same card (see "Card gates"). When
    T3's budget runs out the item fails and `human` gets a mail with the findings. Each tier's
    budget is set below.
-6. `operator` lands every card's work on the item's target branch at once and closes the bead.
+6. `operator` lands every card's work on the item's target branch at once and closes the bead. A
+   script then writes `summary.md` in the item's artifact directory: each card's goal and the tier
+   (and revision) it passed at, the landed commit, the files changed, and the `done_when` results
+   of each approved attempt. The bead records the path as `gc.implementation.summary_path`, which
+   a build's `summarize-implementation` stage reads.
 
 The target branch is the bead's `target` metadata, else the convoy's, else `lite/<bead id>`. The
 default branch is never a target; merging stays a human step. The worktree starts from the target

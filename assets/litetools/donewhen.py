@@ -128,9 +128,22 @@ def outcomes(state: State, spec: Spec) -> tuple[checks.CommandOutcome, ...] | No
     data = _load(state.result_file)
     if not spec.matches(data) or not isinstance(data, dict):
         return None
-    raw = data.get("outcomes")
-    if not isinstance(raw, list) or len(raw) != len(spec.commands):
+    parsed = _parse_outcomes(data)
+    if parsed is None or len(parsed) != len(spec.commands):
         log.warning("checks result %s is malformed; it will be run again", state.result_file)
+        return None
+    return parsed
+
+
+def recorded_outcomes(state: State) -> tuple[checks.CommandOutcome, ...] | None:
+    """Return how each command of the last finished run in ``state`` ended, whatever it checked; None without one."""
+    data = _load(state.result_file)
+    return _parse_outcomes(data) if isinstance(data, dict) else None
+
+
+def _parse_outcomes(data: dict[str, object]) -> tuple[checks.CommandOutcome, ...] | None:
+    raw = data.get("outcomes")
+    if not isinstance(raw, list):
         return None
     parsed: list[checks.CommandOutcome] = []
     for entry in raw:
@@ -138,7 +151,6 @@ def outcomes(state: State, spec: Spec) -> tuple[checks.CommandOutcome, ...] | No
             return None
         command, code, output = entry.get("command"), entry.get("exit_code"), entry.get("output")
         if not isinstance(command, str) or not (code is None or isinstance(code, int)) or not isinstance(output, str):
-            log.warning("checks result %s is malformed; it will be run again", state.result_file)
             return None
         parsed.append(checks.CommandOutcome(command, code, output))
     return tuple(parsed)

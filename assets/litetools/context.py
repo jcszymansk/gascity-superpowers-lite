@@ -297,6 +297,11 @@ class Layout:
         """The directory holding every numbered card."""
         return self.root / "cards"
 
+    @property
+    def summary(self) -> Path:
+        """The item's implementation summary, written once it lands."""
+        return self.root / "summary.md"
+
     def earlier(self, stamp: str) -> Path:
         """Where the cards of an earlier run, cut before ``stamp``, are kept."""
         return self.root / "earlier" / stamp

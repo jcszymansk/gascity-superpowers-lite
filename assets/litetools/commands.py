@@ -21,6 +21,7 @@ from pathlib import Path
 
 from litetools import card as cards
 from litetools import budget, checks, donewhen, gitops
+from litetools import summary as summaries
 from litetools import report as reports
 from litetools.context import (
     CardLayout,
@@ -1297,6 +1298,8 @@ def _decision_metadata(
     approved = verdict is Verdict.APPROVE
     records = _attempt_records(ref, attempt)
     values = {records: "approved" if approved else f"{verdict.value}: {why}", f"{records}.verified_at": _now()}
+    if approved:
+        values[f"{ref.prefix}approved_attempt"] = attempt.key
     if not approved:
         values[f"{ref.prefix}last_rejected"] = attempt.key
     elif ref.is_last:
@@ -2196,8 +2199,63 @@ def _fail(ctx: Ctx, step: Bead, reason: str) -> Outcome:
     return closed if isinstance(closed, Err) else Ok(Done(f"Step failed: {reason}", drain=True))
 
 
+def _item_summary(ctx: Ctx, item: Item, landed: str, target: str) -> Result[summaries.ItemSummary, str]:
+    """Collect what lite recorded about a landed item into its summary."""
+    anchor = item.anchor
+    base = anchor.meta("lite.base_commit")
+    if not base:
+        return Err(f"{anchor.bead_id} has no lite.base_commit")
+    raw_total = anchor.meta("lite.cards")
+    total = _revision(raw_total or "1")
+    if isinstance(total, Err):
+        return Err(f"{anchor.bead_id} has no valid lite.cards (got {raw_total!r})")
+    layout = _layout(ctx, item)
+    found: list[summaries.CardSummary] = []
+    for number in range(1, total.value + 1):
+        ref = CardRef(number, total.value, not raw_total)
+        files = layout.card(ref)
+        card = _sealed_card(files.card, anchor.bead_id)
+        if isinstance(card, Err):
+            return Err(f"{ref.label}: {card.error}")
+        revision = _revision(anchor.meta(ref.revision_key) or "1")
+        if isinstance(revision, Err):
+            return revision
+        approved = anchor.meta(f"{ref.prefix}approved_attempt")
+        outcomes: tuple[checks.CommandOutcome, ...] | None = None
+        if approved:
+            attempt = parse_attempt(approved)
+            if isinstance(attempt, Err):
+                return attempt
+            outcomes = donewhen.recorded_outcomes(donewhen.State(files.attempt_dir(attempt.value) / "checks"))
+        found.append(
+            summaries.CardSummary(
+                number, total.value, card.value.section(cards.Section.GOAL),
+                anchor.meta(f"{ref.prefix}passed_tier") or "unknown", revision.value, approved, outcomes,
+            )
+        )
+    changed = gitops.git(ctx.env.rig_root, "diff", "--name-only", base, landed)
+    if isinstance(changed, Err):
+        return changed
+    names = tuple(line for line in changed.value.splitlines() if line.strip())
+    return Ok(summaries.ItemSummary(anchor.bead_id, anchor.title, target, base, landed, tuple(found), names))
+
+
+def _write_summary(ctx: Ctx, item: Item, landed: str, target: str) -> Result[Path, str]:
+    collected = _item_summary(ctx, item, landed, target)
+    if isinstance(collected, Err):
+        return collected
+    path = _layout(ctx, item).summary
+    written = _write(path, summaries.render(collected.value))
+    return written if isinstance(written, Err) else Ok(path)
+
+
 def close_anchor(ctx: Ctx) -> Outcome:
-    """Close the work bead once its change has landed."""
+    """Close the work bead once its change has landed, after writing its implementation summary.
+
+    The summary is evidence for a build's summarize-implementation stage, not
+    part of the change: when it cannot be written, the reason is recorded as
+    ``lite.summary_error`` and the bead still closes.
+    """
     found = _claimed_step(ctx, "close-anchor")
     if isinstance(found, Err):
         return found
@@ -2208,6 +2266,16 @@ def close_anchor(ctx: Ctx) -> Outcome:
         return _fail(ctx, item.step, f"{anchor.bead_id} has no lite.landed_commit or target")
     if not gitops.is_ancestor(ctx.env.rig_root, landed, f"refs/heads/{target}"):
         return _fail(ctx, item.step, f"refs/heads/{target} does not contain {landed}")
+    written = _write_summary(ctx, item, landed, target)
+    if isinstance(written, Err):
+        log.warning("no implementation summary for %s: %s", anchor.bead_id, written.error)
+        summary_record = {"lite.summary_error": written.error[:500]}
+    else:
+        log.info("implementation summary of %s: %s", anchor.bead_id, written.value)
+        summary_record = {summaries.SUMMARY_PATH_KEY: str(written.value)}
+    recorded = ctx.gc.set_metadata(anchor.bead_id, summary_record)
+    if isinstance(recorded, Err):
+        return recorded
     closed_anchor = ctx.gc.set_metadata(anchor.bead_id, {"gc.outcome": "pass"})
     if isinstance(closed_anchor, Err):
         return closed_anchor
