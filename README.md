@@ -1,31 +1,30 @@
 # superpowers-lite
 
 A Gas City pack that runs the [superpowers](https://github.com/gastownhall/gascity-packs/tree/main/superpowers)
-build pipeline with a cheaper per-task review. Brainstorming, the written spec, the plan, plan
-review, decomposition, per-task TDD and the final code-review fan-out are superpowers' own. Only the
-review after each task changes:
+build pipeline with a tiered implementation loop. Brainstorming, the written spec, the plan, plan
+review, decomposition and the final code-review fan-out are superpowers' own. Implementation
+changes:
 
 | | superpowers | superpowers-lite |
 |---|---|---|
-| Reviewers per task | two: spec compliance, then code quality | one, returning both verdicts in one pass |
-| Fix rounds per task | up to 6 review loops | the implementer fixes once; a second review runs only if it could not clear every required finding |
+| Per task | one implementer session (the city's default model) doing TDD, then a spec-compliance and a code-quality reviewer, up to 6 review loops | a card cutter turns the task into a card with `done_when` commands; executors on cheap, middle and strong slots (T1 to T3) attempt it within a budget, each attempt checked by script and reviewed once; T3 needs a human's approval |
+| A task that cannot be done as written | the review loop runs out | the item waits at a card gate until a human repairs the card (`resume`) or gives it up (`abandon`) |
 | Lasting documents | stay with the other artifacts | requirements, design and final report are committed to the integration branch (see "Build documents") |
 
 ## Formulas
 
 | Formula | Extends | Use |
 |---|---|---|
-| `superpowers-lite-build` | `superpowers-build` | The whole pipeline, from brainstorming to publish. Sling this. |
-| `superpowers-lite-implementation` | `superpowers-implementation` | Drain an already approved convoy only, without planning. |
-| `superpowers-lite-development` | `superpowers-development` | One task in its own session and worktree (`drain_policy=separate`). |
-| `superpowers-lite-development-item` | `superpowers-development-item` | One task in a shared session (`drain_policy=same-session`). Internal. |
-| `superpowers-lite-task-review` | none (expansion) | The single-reviewer task review loop. |
-| `superpowers-lite-work` | none | Bugfixes and small changes with no build plan: drain a convoy of work beads. Sling this. |
+| `superpowers-lite-build` | `superpowers-build` | A feature, from brainstorming to publish; its `implement` step drains the decomposed tasks through `superpowers-lite-work-item`. Sling this. |
+| `superpowers-lite-work` | none | Bugfixes and small changes with no build plan, or an already approved convoy: drain a convoy of work beads. Sling this. |
 | `superpowers-lite-work-item` | none | One work bead: a task card, a T1 attempt and its verify step. Internal. |
 | `superpowers-lite-next` | none (expansion) | What follows a verify or approval step: an attempt at some tier, a human gate, or land. Internal. |
 
-Apart from `docs_dir`, all variables are superpowers' own; see its README.
-`implementation_formula` and `implementation_item_formula` default to the lite formulas.
+Apart from `docs_dir` and the ladder budget (`lite_t1_attempts` to `lite_t3_rounds`, see "Ladder
+budget"), all `superpowers-lite-build` variables are superpowers' own; see its README.
+`implementation_formula` and `implementation_item_formula` name the lite formulas. Only
+`drain_policy=separate` is allowed: each tier is its own agent, so the loop cannot share one
+session, and the build's `prepare` step blocks any other policy.
 `brainstorming_approval_mode` defaults to `interactive` instead of superpowers' `autonomous`, so
 `superpowers-lite-build` mails `human` and waits for approval of the design and again of the
 written spec. Pass `--var brainstorming_approval_mode=autonomous` to let agents approve them.
@@ -36,14 +35,15 @@ written spec. Pass `--var brainstorming_approval_mode=autonomous` to let agents 
   superpowers steps by id and replaces them whole, so a different superpowers revision can silently
   drop or duplicate steps. Bump both together, and recompile every lite formula after a bump.
 - **Rig imports.** Each rig that runs lite needs superpowers and `gascity/roles` imported, as
-  superpowers itself requires, plus the check scripts in `<rig>/.gc/scripts/`. Lite routes to
-  `gc.run-operator`, `superpowers.code-quality-reviewer` and the `implementation_target` role.
-- **`[daemon] auto_reap_closed_bead_worktrees = true`** in `city.toml`, for
-  `drain_policy=separate`. See "Task worktrees".
-- **`jq`** on the agents' `PATH`, and for rigs without an `origin` remote, a `default_branch` in
-  the rig's `city.toml` entry. See "Task worktrees".
-- **`python3` 3.11 or later** on the agents' `PATH`, for the pack commands that run
-  `superpowers-lite-work` (standard library only).
+  superpowers itself requires, plus the check scripts in `<rig>/.gc/scripts/`. Besides its own
+  agents, lite routes to `gc.run-operator`, the superpowers stage agents, and the
+  `implementation_target` role, which superpowers' review fix loop uses.
+- **`[daemon] auto_reap_closed_bead_worktrees = true`** in `city.toml`. Item worktrees live at
+  `$GC_CITY/.gc/worktrees/<rig>/<bead>`, where gc's reaper removes them once the bead is closed and
+  the tree is idle, clean and merged.
+- **A `default_branch`** in the rig's `city.toml` entry. The default branch is never a target.
+- **`python3` 3.11 or later** on the agents' `PATH`, for the pack commands (standard library
+  only).
 
 ## Usage
 
@@ -62,8 +62,7 @@ Then run `gc import install`, create a target bead, and sling:
 
 ```sh
 gc sling <rig>/gc.run-operator <bead> --on superpowers-lite-build \
-  --var artifact_root=$GC_CITY/.gc/artifacts/<rig>/<name>/build \
-  --var drain_policy=separate
+  --var artifact_root=$GC_CITY/.gc/artifacts/<rig>/<name>/build
 ```
 
 A local-path import (`source = "/path/to/gascity-superpowers-lite"`, written into the TOML by hand,
@@ -76,6 +75,11 @@ retire it, and sling `superpowers-lite-build` with `requirements_path` set to th
 Keep `artifact_root` outside the rig repository. The artifacts (reviews, logs, per-task evidence)
 are not code, and an agent that finds them inside the repository tends to commit them, often to
 the default branch and apart from the code they describe.
+
+The build's `implement` step drains the task beads that decompose filed, each through the loop
+described in "Work beads": gates, budgets, `resume` and `abandon` work the same way there.
+Decompose's convoy carries the build's target, so every task lands on the build's branch, in the
+order of decompose's `blocks` edges.
 
 ## Work beads (no build plan)
 
@@ -324,29 +328,12 @@ agent followed the text.
 
 ## How the borrowed step texts resolve
 
-Six lite steps reuse prose from other packs: the two `implement` steps and `publish` of
-`superpowers-lite-build`, the two `drain-*` steps of `superpowers-lite-implementation`, and the
-finalize step of `superpowers-lite-task-review`. They point at `../assets/workflows/superpowers-*/...`
-or `../assets/workflows/build-base/...`, paths that do not exist in this repo. That is intended: per
-the Gas City formula spec, a `../assets/...` path resolves through the same layer order as the
-formula itself, so it finds the superpowers or gascity pack's file. An override step must name its
+`publish` in `superpowers-lite-build` reuses gascity's prose: it points at
+`../assets/workflows/build-base/publish.md`, a path that does not exist in this repo. That is
+intended: per the Gas City formula spec, a `../assets/...` path resolves through the same layer
+order as the formula itself, so it finds the gascity pack's file. An override step must name its
 `description_file` again, because a child step replaces the parent step whole and inherits none of
 its fields. An unresolvable path fails at compile time.
-
-## Task worktrees
-
-`superpowers-lite-development` replaces the `prepare-worktree` step it inherits from gascity's
-`do-work`. Upstream creates each task worktree at `<rig>/worktrees/<id>` and nothing ever removes
-it; on one rig that was 29 worktrees and 3.2 GB after about 30 tasks. Lite creates it at
-`$GC_CITY/.gc/worktrees/$GC_RIG/<id>`, the only place gc's closed-bead worktree reaper looks, so the
-reaper removes it once the task is closed and the tree is idle, clean and merged.
-
-The worktree never starts from the launcher's `HEAD`. If the rig has an `origin` remote, it starts
-from a freshly fetched `origin/<default branch>`, and a failed fetch stops the task. If the rig has
-no remote at all, it starts from the local branch named by the rig's `default_branch`.
-
-Remove this override once [gastownhall/gascity-packs#510](https://github.com/gastownhall/gascity-packs/issues/510)
-is fixed upstream.
 
 ## Origin
 

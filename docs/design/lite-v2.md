@@ -850,7 +850,7 @@ used its own formulas, not `superpowers-lite-work`, whose drain has the same sha
 ## Phase 2: lite-build on the tiered loop
 
 Status: designed 2026-12-12 against lite `a24c7b3`, superpowers and gascity at `390cac1a`,
-gc 1.5.1. Not built.
+gc 1.5.1. 2a built on 2026-12-12 (not yet run on a real build); 2b and 2c not built.
 
 Today `superpowers-lite-build` brainstorms, plans and decomposes as superpowers does, then drains
 the task beads through `superpowers-lite-development`: `superpowers.implementer` on the city's
@@ -930,6 +930,12 @@ and 2c is phase 2's original goal, which nothing waits on.
   `superpowers.code-quality-reviewer`.
 - **Repin.** The drain formula changes under running workflows, so drain every lite-build and
   lite-work convoy before a city pins 2a.
+
+**As built.** `implement`'s step text says the controller drains the convoy and leaves an agent
+nothing to do there. The per-item summary also records each card's revision and its approved
+attempt, which verify now stores as `<prefix>approved_attempt`; its done_when results are read
+from that attempt's checks run. A summary that cannot be written is recorded as
+`lite.summary_error` and does not stop the bead closing, because the change has already landed.
 
 ### 2b: plans without code
 
