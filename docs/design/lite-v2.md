@@ -773,7 +773,10 @@ interrupted `abandon` can be run again.
 - **Resume straight at the tier that blocked.** A card defect says nothing about the model. T1
   did both items' work correctly.
 
-**As built** (steps 1 to 4, 2026-12-12): `resume` hands its choice to the approval step through
+**As built** (steps 1 to 5, 2026-12-12): every session on revision k > 1, executor or reviewer,
+gets the repair reason and `cards/<n>/card.v<k>.diff`, rewritten from the kept text at each
+session so it matches the card as it stands; the first attempt also gets the blocked attempt's
+report beside its findings and diff, offered for reuse. `resume` hands its choice to the approval step through
 `lite.resume_tier`, which the approval reads and removes; without it, an approval after a card
 gate refuses, and after a T3 gate it bonds the guarded T3 attempt as `approve` does. `--escalate`
 records under `<prefix>escalation.<attempt key>.` and keeps the revision. A `resume` cut short

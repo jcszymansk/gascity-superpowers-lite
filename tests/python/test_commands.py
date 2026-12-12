@@ -1612,6 +1612,66 @@ def test_resume_after_a_repair_moves_the_card_to_its_next_revision_and_closes_th
     assert started.stdout.startswith("Attempt V2.T1 for st-1.")
 
 
+def test_the_first_attempt_on_a_repaired_card_sees_the_repair_and_the_work_before_it(world: World) -> None:
+    gated(world)
+    repaired(world, fix_goal, revision=1)
+    assert resumed(world, "--reason", "the goal named the wrong output").returncode == 0
+    started = world.claim_and_run("s-att-v2", "attempt", "attempt-start", tier="t1")
+    assert started.returncode == 0, started.stderr
+    out = started.stdout
+    repair = world.card_dir() / "card.v2.diff"
+    assert f"The repair, as a diff of the card: {repair}" in out
+    assert "This is revision 2 of the card" in out and "Why: the goal named the wrong output" in out
+    assert "An earlier attempt, ending with t1, did not pass" in out
+    assert str(world.card_dir() / "attempts" / "t1" / "findings.md") in out
+    assert f"Its executor's report: {world.card_dir() / 'attempts' / 't1' / 'report.md'}" in out
+    assert "reuse what of it meets the repaired card" in out and "Do not reapply" not in out
+    diff = repair.read_text()
+    assert diff.startswith("--- card.v1.md\n+++ card.md\n")
+    assert "+Repaired by a human." in diff
+    again = world.run("attempt-start")
+    assert "already started" in again.stdout and f"The repair, as a diff of the card: {repair}" in again.stdout
+    (world.worktree / "src" / "app.txt").write_text("fixed\n")
+    assert world.run("attempt-finish", "--summary", "v2 change").returncode == 0
+    checked = verified(world, "t1", name="s-ver-v2")
+    assert "Every check passed" in checked.stdout, checked.stdout + checked.stderr
+    assert f"The repair, as a diff of the card: {repair}" in checked.stdout
+
+
+def test_sessions_on_the_first_revision_see_no_repair(world: World) -> None:
+    sealed(world)
+    started = world.claim_and_run("s-att-t1", "attempt", "attempt-start", tier="t1")
+    assert started.returncode == 0 and "repair" not in started.stdout.lower()
+    (world.worktree / "src" / "app.txt").write_text("fixed\n")
+    assert world.run("attempt-finish", "--summary", "change").returncode == 0
+    checked = verified(world, "t1")
+    assert "Every check passed" in checked.stdout and "repair" not in checked.stdout.lower()
+    assert not list(world.card_dir().glob("card.v*.diff"))
+
+
+def test_a_later_attempt_on_the_same_revision_is_warned_against_reapplying_and_still_sees_the_repair(world: World) -> None:
+    gated(world)
+    repaired(world, fix_goal, revision=1)
+    assert resumed(world, "--reason", "repaired").returncode == 0
+    state = world.state
+    state["beads"][ANCHOR]["metadata"]["lite.last_rejected"] = "v2.t1"
+    world.save(state)
+    started = world.claim_and_run("s-att-v2t2", "attempt", "attempt-start", tier="t2")
+    assert started.returncode == 0, started.stderr
+    assert "Do not reapply that work blindly" in started.stdout
+    assert "This is revision 2 of the card" in started.stdout
+
+
+def test_an_attempt_on_a_repaired_card_refuses_without_the_text_it_was_repaired_from(world: World) -> None:
+    gated(world)
+    repaired(world, fix_goal)
+    (world.card_dir() / "card.v1.md").unlink()
+    started = world.claim_and_run("s-att-v2", "attempt", "attempt-start", tier="t1")
+    assert started.returncode == 1 and "card.v1.md" in started.stderr
+    assert "lite.attempt_started" not in world.meta("s-att-v2")
+    assert not (world.card_dir() / "base.v2").exists()
+
+
 def test_resume_refuses_an_unchanged_card(world: World) -> None:
     gated(world)
     result = resumed(world, "--reason", "looks fine")

@@ -228,7 +228,10 @@ bead. It moves the card to its next revision (`lite.revision`, or `lite.card.<n>
 the item starts again from T1 with the full budget. Attempt keys on revision k carry a `v<k>.`
 prefix (`v2.t1`, `v2.t1.r2`), so earlier attempts keep their artifacts. The first attempt on a
 repaired card reruns the base check: a repair that still cannot pass stops at a new card gate
-without an executor session. The anchor records the repair under `<prefix>revision.<k>.`
+without an executor session. Every session on a repaired card, executor or reviewer, is told why
+the card was repaired and gets the repair as a diff (`cards/<n>/card.v<k>.diff`); the first
+attempt also gets the last attempt's findings, diff and report from before the repair. The anchor
+records the repair under `<prefix>revision.<k>.`
 (`reason`, `blocked_reason`, `blocked_at`, `resumed_at`, `resumed_by`).
 
 If the card is sound and the executor misjudged it, `resume --escalate --reason "<why>"` keeps the

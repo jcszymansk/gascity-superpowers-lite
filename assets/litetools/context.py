@@ -255,6 +255,10 @@ class CardLayout:
         """The run of the card's ``done_when`` at its base, before the first attempt on ``revision``."""
         return self.root / ("base" if revision == 1 else f"base.v{revision}")
 
+    def repair_diff(self, revision: int) -> Path:
+        """How a human repaired the card into ``revision``: its diff from the revision before."""
+        return self.root / f"card.v{revision}.diff"
+
     def archived(self, revision: int) -> Path:
         """Revision ``revision`` of the card, kept when ``resume`` replaced it with a repaired one."""
         return self.root / f"card.v{revision}.md"
@@ -270,6 +274,7 @@ class Layout:
         <root>/cards/<n>/card.md          sealed card n
         <root>/cards/<n>/attempts/<key>/  report, diff, findings, checks
         <root>/cards/<n>/card.v<k>.md     revision k of card n, replaced by a repair
+        <root>/cards/<n>/card.v<k>.diff   the repair that made revision k
         <root>/earlier/<stamp>/cards/     the cards of an earlier run of the same bead
 
     Attributes:

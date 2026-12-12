@@ -7,6 +7,7 @@ closes only that step. Per-item state lives on the source anchor.
 
 from __future__ import annotations
 
+import difflib
 import hashlib
 import json
 import logging
@@ -932,6 +933,9 @@ def attempt_start(ctx: Ctx) -> Outcome:
     start = _start_commit(files, attempt, previous.value, scope.value.base)
     if isinstance(start, Err):
         return start
+    repair = _repair_lines(item.anchor, ref, files, attempt.revision)
+    if isinstance(repair, Err):
+        return repair
     lines = [
         f"Attempt {attempt.key.upper()} for {item.anchor.bead_id}" + ("." if ref.total == 1 else f", {ref.label}."),
         f"Worktree (work only here): {workdir.value}",
@@ -958,6 +962,7 @@ def attempt_start(ctx: Ctx) -> Outcome:
             "not reset: it holds that session's uncommitted work. Read `git status` and `git diff`",
             "in it, then continue from there.",
         ]
+        lines += repair.value
         lines += _attempt_finish_lines()
         return Ok(Done("\n".join(lines)))
     reset = gitops.reset_to(workdir.value, start.value)
@@ -988,7 +993,8 @@ def attempt_start(ctx: Ctx) -> Outcome:
         ]
     elif previous.value is not None:
         lines += ["", f"An earlier attempt, ending with {previous.value.key}, did not pass. The worktree is reset to {where}."]
-        lines += _earlier_attempt_lines(files, previous.value)
+        lines += _earlier_attempt_lines(files, previous.value, repaired=previous.value.revision < attempt.revision)
+    lines += repair.value
     lines += _attempt_finish_lines()
     return Ok(Done("\n".join(lines)))
 
@@ -1021,14 +1027,58 @@ def _card_fails_at_base(
     return Ok(Done(f"{summary}\n\nLite closed this attempt for you; there is nothing to do. Exit.", drain=True))
 
 
-def _earlier_attempt_lines(files: CardLayout, previous: Attempt) -> list[str]:
-    """Point a fresh attempt at every round's findings of the attempt before it, and at its last diff."""
+def _earlier_attempt_lines(files: CardLayout, previous: Attempt, repaired: bool) -> list[str]:
+    """Point a fresh attempt at every round's findings of the attempt before it, and at its last diff.
+
+    After a card repair (``repaired``) that attempt worked on the old card,
+    and it often did most of the work right: only the card stopped it. Its
+    report is shown too, and its work is offered for reuse instead of being
+    warned against.
+    """
     findings = [files.findings(r) for r in previous.earlier_rounds() if files.findings(r).exists()]
     lines = ["Why its rounds were not approved, in order:", *(f"  {path}" for path in findings)]
     if files.diff(previous).exists():
         lines.append(f"Its last diff, for reference only: {files.diff(previous)}")
-    lines.append("Do not reapply that work blindly; fix what the findings name, or take another approach.")
+    if repaired and files.report(previous).exists():
+        lines.append(f"Its executor's report: {files.report(previous)}")
+    if repaired:
+        lines.append("It worked on the card before the repair below: reuse what of it meets the repaired card.")
+    else:
+        lines.append("Do not reapply that work blindly; fix what the findings name, or take another approach.")
     return lines
+
+
+def _repair_lines(anchor: Bead, ref: CardRef, files: CardLayout, revision: int) -> Result[list[str], str]:
+    """Tell a session on a repaired card how and why a human changed it; nothing on revision 1.
+
+    The repair is written as a diff of the card from the revision before,
+    from the kept text that blocked, each time, so it shows the card as it
+    stands.
+    """
+    if revision == 1:
+        return Ok([])
+    before = _read(files.archived(revision - 1))
+    if isinstance(before, Err):
+        return before
+    after = _read(files.card)
+    if isinstance(after, Err):
+        return after
+    diff = difflib.unified_diff(
+        before.value.splitlines(keepends=True), after.value.splitlines(keepends=True),
+        fromfile=files.archived(revision - 1).name, tofile=files.card.name,
+    )
+    written = _write(files.repair_diff(revision), "".join(diff))
+    if isinstance(written, Err):
+        return written
+    reason = anchor.meta(f"{ref.prefix}revision.{revision}.reason") or "no reason recorded"
+    return Ok(
+        [
+            "",
+            f"This is revision {revision} of the card: a human repaired it after revision {revision - 1} stopped.",
+            f"Why: {reason}",
+            f"The repair, as a diff of the card: {files.repair_diff(revision)}",
+        ]
+    )
 
 
 def _attempt_finish_lines() -> list[str]:
@@ -1648,6 +1698,9 @@ def _verify(ctx: Ctx, item: Item) -> Outcome:
         if ref.total == 1
         else [f"This is {ref.label}: the diff holds only this card's work, and later cards do the rest."]
     )
+    repair = _repair_lines(item.anchor, ref, layout, attempt.revision)
+    if isinstance(repair, Err):
+        return repair
     return Ok(
         Done(
             "\n".join(
@@ -1657,6 +1710,7 @@ def _verify(ctx: Ctx, item: Item) -> Outcome:
                     f"Card: {layout.card}",
                     f"Diff: {layout.diff(attempt)}",
                     f"Executor report: {layout.report(attempt)}",
+                    *repair.value,
                     "",
                     "Review the diff against the card's Goal, Steps, Out of scope and Checklist.",
                     *_removed_tests_text(removed),
