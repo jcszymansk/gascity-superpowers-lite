@@ -1,26 +1,33 @@
 description = """
-superpowers-build with a lighter implementation drain: Superpowers brainstorming,
-plan, plan review and decomposition unchanged; each task runs the Superpowers
-TDD steps plus one task reviewer; one whole-branch review at the end.
+superpowers-build on the superpowers-lite tiered loop: Superpowers brainstorming,
+plan, plan review and decomposition unchanged; each task bead runs
+superpowers-lite-work-item (card cutter, tiered executors and card reviewers,
+compare-and-swap land); one whole-branch review at the end.
 """
 formula = "superpowers-lite-build"
-version = 1
+version = 2
 contract = "graph.v2"
 extends = ["superpowers-build"]
 target_required = true
 
 [catalog]
 name = "superpowers-lite-build"
-description = "Superpowers spec and plan phases, single-reviewer per-task review, one final whole-branch review."
+description = "Superpowers spec and plan phases, the tiered lite loop per task, one final whole-branch review."
+
+[metadata.gc.methodology]
+allowed_drain_policies = ["separate"]
+implementation_strategy = "drain"
+interaction_modes = ["interactive", "autonomous", "headless"]
+review_modes = ["report", "agent", "interactive"]
 
 [vars]
 [vars.implementation_formula]
-description = "Superpowers implementation entry formula."
-default = "superpowers-lite-implementation"
+description = "Implementation entry formula: superpowers-lite-work drains a convoy without a build."
+default = "superpowers-lite-work"
 
 [vars.implementation_item_formula]
-description = "Superpowers single-item implementation formula."
-default = "superpowers-lite-development-item"
+description = "Per-item formula the implement drain runs for each task bead."
+default = "superpowers-lite-work-item"
 
 # Stock superpowers approves the design and spec autonomously. Here a human
 # signs them off by default, so a design nobody wanted never reaches the plan.
@@ -28,39 +35,53 @@ default = "superpowers-lite-development-item"
 description = "Superpowers brainstorming approval mode: interactive (a human approves the design and the written spec) or autonomous."
 default = "interactive"
 
+# Ladder budget, as in superpowers-lite-work: a drain copies the build root's
+# vars onto every item root, where prepare-worktree reads them. Empty means
+# the city's [workspace] env, else the pack default.
+[vars.lite_t1_attempts]
+description = "T1 attempts: fresh starts from the card's base, 1 to 10."
+default = ""
+
+[vars.lite_t1_rounds]
+description = "T1 rounds: executor sessions per attempt, 1 to 10."
+default = ""
+
+[vars.lite_t2_attempts]
+description = "T2 attempts: fresh starts from the card's base, 1 to 10."
+default = ""
+
+[vars.lite_t2_rounds]
+description = "T2 rounds: executor sessions per attempt, 1 to 10."
+default = ""
+
+[vars.lite_t3_attempts]
+description = "T3 attempts: fresh starts from the card's base, 1 to 10."
+default = ""
+
+[vars.lite_t3_rounds]
+description = "T3 rounds: executor sessions per attempt, 1 to 10."
+default = ""
+
 [vars.docs_dir]
 description = "Repository directory that receives each build's lasting documents, one subdirectory per workflow root."
 default = "docs/build"
 
+# Each tier is its own agent on its own slot, so the loop cannot run in one
+# shared session. gc does not read allowed_drain_policies: build-base's
+# prepare step has its operator read it and block a build that asks for
+# same-session. The inherited implement-same-session step compiles out.
 [[steps]]
 id = "implement"
-title = "Drain Superpowers lite development"
+title = "Drain the task beads through the superpowers-lite tiered loop"
 needs = ["decompose"]
 condition = "{{drain_policy}} == separate"
-metadata = { "gc.run_target" = "{{implementation_target}}" }
-description_file = "../assets/workflows/superpowers-build/implement.md"
+metadata = { "gc.run_target" = "superpowers-lite.operator" }
+description_file = "../assets/workflows/superpowers-lite-build/implement.md"
 
 [steps.drain]
 context = "separate"
-formula = "superpowers-lite-development"
+formula = "superpowers-lite-work-item"
 member_access = "exclusive"
-
-[[steps]]
-id = "implement-same-session"
-title = "Drain Superpowers lite development in one shared session"
-needs = ["decompose"]
-condition = "{{drain_policy}} == same-session"
-metadata = { "gc.run_target" = "{{implementation_target}}" }
-description_file = "../assets/workflows/superpowers-build/implement-same-session.md"
-
-[steps.drain]
-context = "shared"
-formula = "superpowers-lite-development-item"
-on_item_failure = "skip_remaining"
-member_access = "exclusive"
-
-[steps.drain.item]
-single_lane = true
 
 [[steps]]
 id = "commit-docs"

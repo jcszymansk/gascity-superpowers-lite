@@ -199,8 +199,9 @@ def test_slots_set_model_and_effort_or_inherit() -> None:
             assert slot["option_defaults"]["model"].startswith("claude-"), name
 
 
-def test_the_work_formula_declares_every_budget_var_unset() -> None:
-    declared = _toml(PACK / "formulas" / "superpowers-lite-work.formula.toml")["vars"]
+@pytest.mark.parametrize("name", ["superpowers-lite-work", "superpowers-lite-build"])
+def test_each_entry_formula_declares_every_budget_var_unset(name: str) -> None:
+    declared = _toml(PACK / "formulas" / f"{name}.formula.toml")["vars"]
     for setting in budget.SETTINGS:
         assert declared[setting.var_name]["default"] == ""
         assert "1 to 10" in declared[setting.var_name]["description"]
@@ -213,3 +214,23 @@ def test_executor_prompts_allow_unlisted_files_as_the_attempt_step_does() -> Non
         prompt = (PACK / "agents" / f"executor-{tier}" / "prompt.template.md").read_text(encoding="utf-8")
         assert "only the files" not in prompt, tier
         assert "say in your summary which" in prompt and "the reviewer judges it" in prompt, tier
+
+
+def test_lite_build_implements_through_the_tiered_loop_in_separate_sessions() -> None:
+    build = _toml(PACK / "formulas" / "superpowers-lite-build.formula.toml")
+    work = _toml(PACK / "formulas" / "superpowers-lite-work.formula.toml")
+    steps = {step["id"]: step for step in build["steps"]}
+    implement, drain = steps["implement"], work["steps"][0]
+    assert implement["drain"] == drain["drain"] == {
+        "context": "separate", "formula": "superpowers-lite-work-item", "member_access": "exclusive",
+    }
+    assert implement["metadata"] == drain["metadata"] == {"gc.run_target": "superpowers-lite.operator"}
+    assert implement["condition"] == "{{drain_policy}} == separate"
+    assert "implement-same-session" not in steps
+    assert build["metadata"]["gc"]["methodology"]["allowed_drain_policies"] == ["separate"]
+    assert build["vars"]["implementation_item_formula"]["default"] == "superpowers-lite-work-item"
+    assert build["vars"]["implementation_formula"]["default"] == "superpowers-lite-work"
+    text = (PACK / "formulas" / implement["description_file"]).resolve().read_text(encoding="utf-8")
+    assert "superpowers-lite-work-item" in text and "Superpowers implementation skill" not in text
+    for command in COMMAND_RE.findall(text):
+        assert command in _commands(), command
