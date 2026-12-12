@@ -916,11 +916,17 @@ dropped.
   tasks, and out of scope. The cutter then adds context from the worktree, splits a task that
   needs more than one card (at most 10), and checks the task against the code as it stands. The
   artifact stays `gc.build.plan.v1`, and "Card size" applies to tasks.
-- **Plan review.** lite overrides `plan-review` to run on its own `plan-reviewer` (`lite-plan`),
-  adding the pipeline table's question: can a cheap model finish each task from its card once
-  context is added, and does any task carry code? Whether a step override can change the run
-  target inside the expanded `superpowers-plan-review`, or lite must ship that expansion itself,
-  is open question 4.
+- **Plan review.** superpowers' `plan-review` expands `superpowers-plan-review`, whose loop has
+  two agent lanes: a document review on `superpowers.plan-reviewer` and a fix pass on
+  `superpowers.writing-plans`. The fix pass loads the skill that demands code, so it would put
+  code back into the first plan a review sends back. lite ships its own expansion,
+  `superpowers-lite-plan-review`: a copy of the five template steps in which the review lane runs
+  on lite's `plan-reviewer` and the fix lane on `plan-author`, both on `lite-plan`. The three
+  operator steps (setup, loop, finalize) keep superpowers' texts through `description_file`
+  paths, as lite's other overrides do; only the two lanes get lite texts. The review text adds the
+  pipeline table's question: can a cheap model finish each task from its card once context is
+  added, and does any task carry code? lite-build overrides `plan-review` to expand the copy
+  (open question 4).
 - **Decompose** stays on `gc.task-decomposer`, unchanged.
 
 Measure on the first build after 2b, against FreeNetRadio stage 5: plan output tokens, cutter
@@ -947,7 +953,7 @@ Schedule it after 2b's measurements.
 
 ### Open questions
 
-Questions 1 to 3 were answered on 2026-12-12 from gc 1.5.1's source (`internal/dispatch/drain.go`,
+Questions 1 to 4 were answered on 2026-12-12 from gc 1.5.1's source (`internal/dispatch/drain.go`,
 `docs/reference/specs/formula-spec-v2.md`) and the gascity and superpowers packs at `390cac1a`,
 then checked by compiling a patched lite-build with `gc formula show` in a throwaway city
 (`GC_HOME` plus `GC_ISOLATED=1`). No controller ran.
@@ -957,7 +963,7 @@ then checked by compiling a patched lite-build with `gc formula show` in a throw
 | 1 | Does gc refuse `drain_policy=same-session` when the build's methodology lists only `separate`? | gc does not: no gc code reads `allowed_drain_policies`, and the policy only selects a step through its compile-time `condition`. build-base's `prepare` step (`gascity/assets/workflows/build-base/prepare.md`) has its operator read `metadata.gc.methodology` from `gc formula show` and block the build as `methodology_incompatible`. With lite's override, `gc formula show superpowers-lite-build --json` returned `allowed_drain_policies: ["separate"]`. A model enforces it, not gc. |
 | 2 | Does a `--var` on the lite-build sling reach drained item roots as `gc.var.*`? | Yes. `expandDrain` reads the runtime vars of the drain's workflow root, here the build root, and `ensureDrainItemRoot` copies all of them except `convoy_id`, `issue` and `bead_id` onto each item root. It is the code path lite-work uses, which the 2026-11-14 probe confirmed. |
 | 3 | Can a failed implement drain be resumed in place? | No. A closed drain (`gc.drain_state` succeeded or failed) is never processed again, and a reopened one reloads its persisted manifest with the same closed, failed item roots. Separately, a failed `implement` does not stop the stages after it: a graph v2 `needs` waits for a close, and only `abort_scope` scope members skip their siblings. Hence "Card repair and resume" before 2a. |
-| 4 | Can a step override change the run target inside an expanded formula (`plan-review`), or must lite ship its own expansion? | Open; needed for 2b only. |
+| 4 | Can a step override change the run target inside an expanded formula (`plan-review`), or must lite ship its own expansion? | lite must ship its own; owner accepted on 2026-12-12. Overriding `plan-review` by id replaces the step that holds `expand`, so its run target is discarded with it; `expand_vars` fills only `{{var}}` placeholders, and the lanes' targets in `superpowers-plan-review` are literals; and `advice` is dropped when a formula resolves through `extends`, the child's own included (formula spec v2, section 1.7). Rejected: shadowing `superpowers-plan-review` under its own name, which changes plan review for every stock superpowers-build in a city that imports lite, and city patches on the two superpowers agents, which act everywhere, cannot unload a skill and are not the pack's to make. Compile-check the copy when building 2b. |
 | 5 | What should `abandon` do when the item belongs to a lite-build? | Decided by the owner on 2026-12-12: `abandon` cancels the build. After failing the item it closes the build's open stages as skipped, so no review runs on a partial branch, and the root closes failed. Rejected: letting the stages run on the partial branch (review tokens spent on work a human has given up on), and an `abort_scope` scope around the later stages (three inherited superpowers steps copied whole, which a superpowers bump can break). |
 
 The patched lite-build compiled `implement` to `gc.drain_formula = superpowers-lite-work-item`
@@ -970,8 +976,8 @@ separate drain. Every item is dispatched; one whose blocker did not land fails a
 1. Build "Card repair and resume", with `abandon` cancelling a lite-build (open question 5).
 2. Build 2a with its tests, including the summary writer in `close-anchor`.
 3. Run one real lite-build on 2a. gcexp's new `paintbrush` rig is the first candidate.
-4. Answer open question 4, build 2b, and run it on the next real build to take the
-   measurements above.
+4. Build 2b, with the `superpowers-lite-plan-review` expansion, and run it on the next real build
+   to take the measurements above.
 5. 2c, when the measurements are in.
 
 ## Calibration and metrics
