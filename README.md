@@ -22,7 +22,7 @@ review after each task changes:
 | `superpowers-lite-task-review` | none (expansion) | The single-reviewer task review loop. |
 | `superpowers-lite-work` | none | Bugfixes and small changes with no build plan: drain a convoy of work beads. Sling this. |
 | `superpowers-lite-work-item` | none | One work bead: a task card, a T1 attempt and its verify step. Internal. |
-| `superpowers-lite-next` | none (expansion) | What follows a verify step: a T2 attempt, a human-approved T3 attempt, or land. Internal. |
+| `superpowers-lite-next` | none (expansion) | What follows a verify or approval step: an attempt at some tier, a human gate, or land. Internal. |
 
 Apart from `docs_dir`, all variables are superpowers' own; see its README.
 `implementation_formula` and `implementation_item_formula` default to the lite formulas.

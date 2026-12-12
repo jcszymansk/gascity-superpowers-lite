@@ -25,6 +25,10 @@ first escalates into t3, not again for later t3 attempts or rounds.
 
 The verify step writes the decision as ``gc.output_json``; its
 ``on_complete`` bonds ``superpowers-lite-next`` once per entry of ``next``.
+Each entry names one fragment (see ``Fragment``): an attempt, a human gate or
+the landing. A gate's approval step bonds the attempt behind it only once
+the gate closes, because gc fixes a fragment's steps when it bonds it, and
+what follows a card gate is decided by the human who closes it.
 ``blocked`` bonds nothing, and the verify step closes as failed so the item
 fails with it.
 """
@@ -63,6 +67,32 @@ class Blocker(Enum):
     """The card cannot be met as written; no executor can finish it."""
     WORK = "work"
     """The card is sound, but this executor could not make the change work."""
+
+
+class Gate(Enum):
+    """The human gate in front of an attempt, if any."""
+
+    NO = "no"
+    T3 = "t3"
+    """A card's first T3 attempt waits for a human to approve the cost."""
+    CARD = "card"
+    """The card could not be met as written; a human repairs it, or escalates, first."""
+
+
+def parse_gate(raw: str) -> Result[Gate, str]:
+    """Parse a ``gate`` value; ``yes``, its meaning before card gates, still means ``t3``."""
+    if raw == "yes":
+        return Ok(Gate.T3)
+    found = next((g for g in Gate if g.value == raw), None)
+    return Ok(found) if found is not None else Err(f"{raw!r} is not a gate (no, t3 or card)")
+
+
+class Fragment(Enum):
+    """The ``action`` of a ``superpowers-lite-next`` entry: which fragment it bonds."""
+
+    ATTEMPT = "attempt"
+    GATE = "gate"
+    LAND = "land"
 
 
 class Action(Enum):
@@ -179,37 +209,51 @@ class Decision:
     Attributes:
         action: The next action.
         next_attempt: The attempt the next action runs, if it runs one.
-        gate: True when the next attempt waits for a human first.
+        gate: The human gate the next attempt waits behind, if any.
         outcome: The ``gc.outcome`` the verify step closes with.
         output_json: The ``gc.output_json`` that drives ``on_complete``.
     """
 
     action: Action
     next_attempt: Attempt | None
-    gate: bool
+    gate: Gate
     outcome: str
     output_json: str
 
 
-def _next(action: Action, attempt: Attempt | None, gate: bool = False) -> Decision:
-    entry = {
-        "action": action.value,
-        "attempt": str(attempt.number if attempt is not None else 1),
-        "round": str(attempt.round if attempt is not None else 1),
-        "gate": "yes" if gate else "no",
+def _entry(action: Action, attempt: Attempt | None, gate: Gate) -> dict[str, str]:
+    """Return the ``superpowers-lite-next`` entry that runs ``action``."""
+    if action is Action.LAND or attempt is None:
+        return {"action": Fragment.LAND.value, "tier": "", "attempt": "1", "round": "1", "gate": Gate.NO.value}
+    fragment = Fragment.ATTEMPT if gate is Gate.NO else Fragment.GATE
+    return {
+        "action": fragment.value,
+        "tier": attempt.tier.value,
+        "attempt": str(attempt.number),
+        "round": str(attempt.round),
+        "gate": gate.value,
     }
+
+
+def _next(action: Action, attempt: Attempt | None, gate: Gate = Gate.NO) -> Decision:
+    entry = _entry(action, attempt, gate)
     return Decision(action, attempt, gate, "pass", json.dumps({"next": [entry]}))
 
 
 def _blocked() -> Decision:
-    return Decision(Action.BLOCKED, None, False, "fail", json.dumps({"next": []}))
+    return Decision(Action.BLOCKED, None, Gate.NO, "fail", json.dumps({"next": []}))
 
 
 def _escalate(tier: Tier) -> Decision:
     action = _ESCALATION[tier]
     if action is Action.BLOCKED:
         return _blocked()
-    return _next(action, first_attempt(Tier(action.value)), gate=action is Action.T3)
+    return _next(action, first_attempt(Tier(action.value)), Gate.T3 if action is Action.T3 else Gate.NO)
+
+
+def past_gate(attempt: Attempt) -> Decision:
+    """Return the decision an approval step writes once its gate closed: run ``attempt``."""
+    return _next(Action(attempt.tier.value), attempt)
 
 
 def decide(

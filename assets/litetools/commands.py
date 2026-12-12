@@ -41,6 +41,7 @@ from litetools.ladder import (
     Attempt,
     Blocker,
     Decision,
+    Gate,
     Tier,
     TierLimits,
     Verdict,
@@ -48,6 +49,8 @@ from litetools.ladder import (
     first_attempt,
     highest,
     parse_attempt,
+    parse_gate,
+    past_gate,
 )
 from litetools.result import Err, Ok, Result
 
@@ -1220,7 +1223,7 @@ def _record_decision(
     if isinstance(recorded, Err):
         return recorded
     which = "" if scope.ref.total == 1 else f" on {scope.ref.label}"
-    if decision.gate:
+    if decision.gate is Gate.T3:
         _mail_human(
             ctx,
             f"t3 approval needed: {item.anchor.bead_id}",
@@ -1674,12 +1677,30 @@ def verdict(ctx: Ctx, choice: Verdict, reason: str | None) -> Outcome:
 
 
 def approval(ctx: Ctx) -> Outcome:
-    """Close the t3 approval step once its human gate has been closed."""
+    """Close an approval step once its human gate has closed, bonding the attempt behind the gate.
+
+    The step carries the gate's kind (``lite.gate``) and the attempt it
+    guards (``lite.tier``, ``lite.attempt_number``, ``lite.round``). Its
+    ``gc.output_json`` makes its ``on_complete`` bond that attempt.
+    """
     found = _claimed_step(ctx, "approval")
     if isinstance(found, Err):
         return found
-    closed = _close_step(ctx, found.value.step, "pass", "a human approved the t3 attempt")
-    return closed if isinstance(closed, Err) else Ok(Done("Approval recorded.", drain=True))
+    step = found.value.step
+    gate = parse_gate(step.meta("lite.gate"))
+    if isinstance(gate, Err):
+        return Err(f"step {step.bead_id} has {gate.error}")
+    attempt = step_attempt(step)
+    if isinstance(attempt, Err):
+        return attempt
+    if gate.value is not Gate.T3:
+        return Err(f"step {step.bead_id} guards a {gate.value.value} gate, which this pack version cannot pass")
+    decision = past_gate(attempt.value)
+    closed = _close_step(
+        ctx, step, "pass", f"a human approved the {attempt.value.key} attempt",
+        {"gc.output_json": decision.output_json},
+    )
+    return closed if isinstance(closed, Err) else Ok(Done(f"Approval recorded; next: {attempt.value.key}.", drain=True))
 
 
 def approve(gc: Gc, anchor_id: str) -> Outcome:

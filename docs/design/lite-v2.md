@@ -627,7 +627,8 @@ condition is `{{gate}} == yes`: conditioning on `{{action}} == t3` would open it
 session. A blocked item mails `human` with the last finding and where every attempt's files are,
 as the "Per-item loop" diagram already said; before this only the T3 gate mailed. Checked with
 `gc formula show` on gc 1.5.1: `gate=yes` compiles the gate and approval, `gate=no` leaves them
-out, and the item's verify fanout passes all four vars.
+out, and the item's verify fanout passes all four vars. Card gates changed the bond's shape on
+2026-12-12; see "Fragments" under "Card repair and resume".
 
 ### Base check of done_when
 
@@ -693,6 +694,18 @@ T3 gate: the bond's `gate` var becomes `no`, `t3` or `card` (today `yes` means `
 keep that meaning), and `gate=card` compiles a human gate and an approval step in front of the
 next attempt, which is T1 attempt 1 of the same card. The item keeps its worktree, its passed
 cards' commits and its place in the drain, so the items after it wait instead of failing.
+
+**Fragments** (built 2026-12-12, step 1). gc fixes a fragment's steps when it bonds it, so a
+fragment holding a card gate and the attempt behind it could not let `resume --escalate` change
+that attempt's tier. A gate therefore gets a fragment of its own: the gate and its approval step,
+whose `on_complete` bonds the attempt once the gate closes. Each `next` entry carries `action`
+(`attempt`, `gate` or `land`, the fragment to bond), `tier`, `attempt`, `round` and `gate`, and
+the templates select on `{{action}}` alone, since a condition takes one comparison. The approval
+step carries the gate's kind and the attempt it guards (`lite.gate`, `lite.tier`,
+`lite.attempt_number`, `lite.round`); `approval` writes `gc.output_json` for that attempt, or,
+after a card gate, for the attempt the human chose. A T3 gate now costs one more bond than
+before, the approval's. `gate=yes` still parses as `t3`, but in-flight items keep their old
+fragments, so drain every lite-work convoy before pinning this version.
 
 The human repairs the card file (`<artifact dir>/cards/<n>/card.md`) and runs:
 

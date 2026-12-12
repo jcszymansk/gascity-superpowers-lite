@@ -1,22 +1,24 @@
 description = """
-What follows a verified attempt, bonded by the verify step's on_complete with
-`action` set to t1, t2, t3 or land, `attempt` and `round` to the next
-attempt's number and round, and `gate` to yes when a human must approve it:
+What follows a verified attempt, bonded by an on_complete with `action` set to
+the fragment to run:
 
-  t1    a T1 round or attempt, or the first attempt on the next card:
-        attempt + verify, which bonds this formula again
-  t2    attempt + verify, which bonds this formula again
-  t3    attempt + verify, which bonds this formula again; with gate = yes
-        (a card's first T3 attempt) a human gate and approval come first
-  land  land + close the work bead
+  attempt  an attempt + verify at `tier`, with `attempt` and `round` its number
+           and round; verify bonds this formula again
+  gate     a human gate of kind `gate` (t3 or card) and its approval step; the
+           approval bonds this formula again, with the attempt the human chose
+  land     land + close the work bead
 
-Template fields use single-brace vars ({action}); conditions keep double
+A gate's attempt is bonded only after the gate closes, because gc fixes a
+fragment's steps when it bonds it, and after a card gate the human decides
+whether the next attempt runs at T1 on a repaired card or at the next tier.
+
+Template fields use single-brace vars ({tier}); conditions keep double
 braces. Item vars do not reach fragments on their own, so `issue` is passed
 through every bond.
 """
 formula = "superpowers-lite-next"
 type = "expansion"
-version = 2
+version = 3
 contract = "graph.v2"
 
 [vars.issue]
@@ -24,8 +26,12 @@ description = "The work bead the item serves."
 required = true
 
 [vars.action]
-description = "t1, t2, t3 or land."
+description = "attempt, gate or land: the fragment to run."
 required = true
+
+[vars.tier]
+description = "t1, t2 or t3: the tier of the attempt, or of the attempt behind the gate; empty for land."
+default = ""
 
 [vars.attempt]
 description = "The attempt's number at its tier, from 1; each attempt starts from the card's base."
@@ -36,41 +42,47 @@ description = "The round within the attempt, from 1; each later round continues 
 default = "1"
 
 [vars.gate]
-description = "yes when a human approves the attempt first (a card's first T3 attempt), else no."
+description = "no, t3 (a card's first T3 attempt) or card (the card cannot be met as written)."
 default = "no"
 
-# Nothing watches human gates: verify mails `human`, who runs
-# `gc superpowers-lite approve <work bead>` to close this gate.
+# Nothing watches human gates: verify mails `human`, who closes this gate with
+# `gc superpowers-lite approve` (t3) and, from the card gate on, `resume` or
+# `abandon`. The approval step then bonds the attempt the human chose.
 [[template]]
 id = "{target}.approve"
-title = "Human approval of a T3 attempt for {issue}"
-condition = "{{gate}} == yes"
-metadata = { "gc.run_target" = "superpowers-lite.operator", "lite.step" = "approval" }
+title = "Human {gate} gate before the {tier} attempt for {issue}"
+condition = "{{action}} == gate"
+metadata = { "gc.run_target" = "superpowers-lite.operator", "lite.step" = "approval", "lite.gate" = "{gate}", "lite.tier" = "{tier}", "lite.attempt_number" = "{attempt}", "lite.round" = "{round}" }
 description_file = "../assets/workflows/superpowers-lite-work-item/approval.md"
 
 [template.gate]
 type = "human"
 
+[template.on_complete]
+for_each = "output.next"
+bond = "superpowers-lite-next"
+vars = { action = "{item.action}", tier = "{item.tier}", attempt = "{item.attempt}", round = "{item.round}", gate = "{item.gate}", issue = "{issue}" }
+sequential = true
+
 [[template]]
 id = "{target}.attempt"
-title = "{action} attempt for {issue}"
-condition = "{{action}} != land"
-needs = ["{target}.approve"]
-metadata = { "gc.run_target" = "superpowers-lite.executor-{action}", "lite.step" = "attempt", "lite.tier" = "{action}", "lite.attempt_number" = "{attempt}", "lite.round" = "{round}" }
+title = "{tier} attempt for {issue}"
+condition = "{{action}} == attempt"
+metadata = { "gc.run_target" = "superpowers-lite.executor-{tier}", "lite.step" = "attempt", "lite.tier" = "{tier}", "lite.attempt_number" = "{attempt}", "lite.round" = "{round}" }
 description_file = "../assets/workflows/superpowers-lite-work-item/attempt.md"
 
 [[template]]
 id = "{target}.verify"
-title = "Verify the {action} attempt for {issue}"
-condition = "{{action}} != land"
+title = "Verify the {tier} attempt for {issue}"
+condition = "{{action}} == attempt"
 needs = ["{target}.attempt"]
-metadata = { "gc.run_target" = "superpowers-lite.card-reviewer-{action}", "lite.step" = "verify", "lite.tier" = "{action}", "lite.attempt_number" = "{attempt}", "lite.round" = "{round}" }
+metadata = { "gc.run_target" = "superpowers-lite.card-reviewer-{tier}", "lite.step" = "verify", "lite.tier" = "{tier}", "lite.attempt_number" = "{attempt}", "lite.round" = "{round}" }
 description_file = "../assets/workflows/superpowers-lite-work-item/verify.md"
 
 [template.on_complete]
 for_each = "output.next"
 bond = "superpowers-lite-next"
-vars = { action = "{item.action}", attempt = "{item.attempt}", round = "{item.round}", gate = "{item.gate}", issue = "{issue}" }
+vars = { action = "{item.action}", tier = "{item.tier}", attempt = "{item.attempt}", round = "{item.round}", gate = "{item.gate}", issue = "{issue}" }
 sequential = true
 
 [[template]]

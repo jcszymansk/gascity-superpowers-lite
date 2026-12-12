@@ -6,6 +6,8 @@ from litetools.ladder import (
     Action,
     Attempt,
     Blocker,
+    Fragment,
+    Gate,
     Tier,
     TierLimits,
     Verdict,
@@ -14,6 +16,8 @@ from litetools.ladder import (
     first_attempt,
     highest,
     parse_attempt,
+    parse_gate,
+    past_gate,
 )
 from litetools.result import Err, Ok
 
@@ -26,8 +30,12 @@ def next_of(output_json: str) -> list[dict[str, str]]:
     return entries
 
 
-def entry(action: str, attempt: int = 1, round_: int = 1, gate: str = "no") -> dict[str, str]:
-    return {"action": action, "attempt": str(attempt), "round": str(round_), "gate": gate}
+def entry(tier: str, attempt: int = 1, round_: int = 1, gate: str = "no") -> dict[str, str]:
+    """The entry for an attempt at ``tier``, behind ``gate``; ``land`` for the landing."""
+    if tier == "land":
+        return {"action": "land", "tier": "", "attempt": "1", "round": "1", "gate": "no"}
+    action = "attempt" if gate == "no" else "gate"
+    return {"action": action, "tier": tier, "attempt": str(attempt), "round": str(round_), "gate": gate}
 
 
 ATTEMPTS = [Attempt(Tier.T1, 1, 1), Attempt(Tier.T1, 2, 3), Attempt(Tier.T2, 1, 1), Attempt(Tier.T3, 3, 2)]
@@ -37,7 +45,7 @@ ATTEMPTS = [Attempt(Tier.T1, 1, 1), Attempt(Tier.T1, 2, 3), Attempt(Tier.T2, 1, 
 @pytest.mark.parametrize("blocker", [None, Blocker.WORK, Blocker.CARD])
 def test_approval_of_the_last_card_lands(attempt: Attempt, blocker: Blocker | None) -> None:
     decision = decide(attempt, Verdict.APPROVE, blocker, last_card=True, limits=ONE)
-    assert decision.action is Action.LAND and decision.next_attempt is None and not decision.gate
+    assert decision.action is Action.LAND and decision.next_attempt is None and decision.gate is Gate.NO
     assert decision.outcome == "pass"
     assert next_of(decision.output_json) == [entry("land")]
 
@@ -78,7 +86,7 @@ def test_restart_skips_the_rounds_left_and_starts_the_next_attempt() -> None:
 def test_the_last_round_of_the_last_attempt_escalates_from_t1_to_t2(verdict: Verdict) -> None:
     decision = decide(Attempt(Tier.T1, 3, 3), verdict, None, True, WIDE)
     assert decision.action is Action.T2 and decision.next_attempt == first_attempt(Tier.T2)
-    assert not decision.gate
+    assert decision.gate is Gate.NO
     assert next_of(decision.output_json) == [entry("t2")]
 
 
@@ -90,8 +98,8 @@ def test_restart_in_the_last_attempt_escalates_even_with_rounds_left() -> None:
 def test_escalating_into_t3_opens_the_human_gate() -> None:
     decision = decide(Attempt(Tier.T2, 1, 1), Verdict.RESTART, None, True, ONE)
     assert decision.action is Action.T3 and decision.next_attempt == first_attempt(Tier.T3)
-    assert decision.gate
-    assert next_of(decision.output_json) == [entry("t3", gate="yes")]
+    assert decision.gate is Gate.T3
+    assert next_of(decision.output_json) == [entry("t3", gate="t3")]
 
 
 @pytest.mark.parametrize(
@@ -99,14 +107,14 @@ def test_escalating_into_t3_opens_the_human_gate() -> None:
 )
 def test_later_t3_sessions_need_no_second_approval(verdict: Verdict, following: Attempt) -> None:
     decision = decide(first_attempt(Tier.T3), verdict, None, True, WIDE)
-    assert decision.next_attempt == following and not decision.gate
+    assert decision.next_attempt == following and decision.gate is Gate.NO
     assert next_of(decision.output_json)[0]["gate"] == "no"
 
 
 @pytest.mark.parametrize("verdict", [Verdict.CORRECT, Verdict.RESTART])
 def test_the_end_of_the_t3_budget_blocks_and_fails_with_no_next_step(verdict: Verdict) -> None:
     decision = decide(Attempt(Tier.T3, 1, 1), verdict, None, True, ONE)
-    assert decision.action is Action.BLOCKED and decision.next_attempt is None and not decision.gate
+    assert decision.action is Action.BLOCKED and decision.next_attempt is None and decision.gate is Gate.NO
     assert decision.outcome == "fail"
     assert next_of(decision.output_json) == []
 
@@ -127,7 +135,7 @@ def test_a_card_blocker_blocks_at_once_without_a_higher_tier_or_the_gate(
     attempt: Attempt, verdict: Verdict, last_card: bool
 ) -> None:
     decision = decide(attempt, verdict, Blocker.CARD, last_card, WIDE)
-    assert decision.action is Action.BLOCKED and decision.next_attempt is None and not decision.gate
+    assert decision.action is Action.BLOCKED and decision.next_attempt is None and decision.gate is Gate.NO
     assert decision.outcome == "fail"
     assert next_of(decision.output_json) == []
 
@@ -141,6 +149,8 @@ def test_tier_limits_allow_only_attempts_inside_them() -> None:
 
 def test_action_values_match_the_next_formula_conditions() -> None:
     assert {a.value for a in Action} == {"t1", "t2", "t3", "land", "blocked"}
+    assert {f.value for f in Fragment} == {"attempt", "gate", "land"}
+    assert {g.value for g in Gate} == {"no", "t3", "card"}
     assert {t.value for t in Tier} == {"t1", "t2", "t3"}
     assert {v.value for v in Verdict} == {"approve", "correct", "restart"}
 
@@ -196,3 +206,21 @@ def test_highest_ranks_tiers_by_cost(tiers: list[Tier], top: Tier) -> None:
 
 def test_highest_of_nothing_is_an_error() -> None:
     assert isinstance(highest([]), Err)
+
+
+@pytest.mark.parametrize(("raw", "gate"), [("no", Gate.NO), ("t3", Gate.T3), ("card", Gate.CARD), ("yes", Gate.T3)])
+def test_gate_values_parse_and_yes_still_means_t3(raw: str, gate: Gate) -> None:
+    assert parse_gate(raw) == Ok(gate)
+
+
+@pytest.mark.parametrize("raw", ["", "YES", "t1", "gate", "true"])
+def test_bad_gate_values_are_refused(raw: str) -> None:
+    assert isinstance(parse_gate(raw), Err)
+
+
+@pytest.mark.parametrize("attempt", [first_attempt(Tier.T3), Attempt(Tier.T1, 1, 1), Attempt(Tier.T2, 2, 3)])
+def test_past_a_gate_the_guarded_attempt_runs_without_a_second_gate(attempt: Attempt) -> None:
+    decision = past_gate(attempt)
+    assert decision.action is Action(attempt.tier.value) and decision.next_attempt == attempt
+    assert decision.gate is Gate.NO and decision.outcome == "pass"
+    assert next_of(decision.output_json) == [entry(attempt.tier.value, attempt.number, attempt.round)]

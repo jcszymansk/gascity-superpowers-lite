@@ -224,9 +224,13 @@ def verified(
     )
 
 
-def nxt(action: str, attempt: int = 1, round_: int = 1, gate: str = "no") -> dict[str, list[dict[str, str]]]:
-    """The gc.output_json a verify step writes for one next step."""
-    return {"next": [{"action": action, "attempt": str(attempt), "round": str(round_), "gate": gate}]}
+def nxt(tier: str, attempt: int = 1, round_: int = 1, gate: str = "no") -> dict[str, list[dict[str, str]]]:
+    """The gc.output_json a verify or approval step writes for one next step: an attempt at ``tier``,
+    the gate in front of it, or ``land``."""
+    if tier == "land":
+        return {"next": [{"action": "land", "tier": "", "attempt": "1", "round": "1", "gate": "no"}]}
+    action = "attempt" if gate == "no" else "gate"
+    return {"next": [{"action": action, "tier": tier, "attempt": str(attempt), "round": str(round_), "gate": gate}]}
 
 
 def output(world: World, step: str) -> Any:
@@ -1212,7 +1216,7 @@ def test_review_rejection_at_t2_asks_a_human_for_t3(world: World) -> None:
     assert verified(world, "t2").returncode == 0
     result = world.run("verdict", "correct", "--reason", "src/app.txt:1 wrong casing")
     assert result.returncode == 0, result.stderr
-    assert output(world, "s-ver-t2") == nxt("t3", gate="yes")
+    assert output(world, "s-ver-t2") == nxt("t3", gate="t3")
     mail = world.state["mail"]
     assert len(mail) == 1 and mail[0]["to"] == "human"
     assert "gc superpowers-lite approve --rig st st-1" in mail[0]["body"]
@@ -1291,10 +1295,38 @@ def test_every_bd_call_names_the_rig(world: World) -> None:
     assert bd_calls and all(call[1:3] == ["--rig", "st"] for call in bd_calls)
 
 
-def test_approval_step_closes_pass(world: World) -> None:
-    result = world.claim_and_run("s-appr", "approval", "approval")
-    assert result.returncode == 0
+def _approval_step(world: World, gate: str, tier: str = "t3") -> None:
+    world.add_step("s-appr", "approval", tier)
+    state = world.state
+    state["beads"]["s-appr"]["metadata"]["lite.gate"] = gate
+    world.save(state)
+    assert world.run("claim").returncode == 0
+
+
+@pytest.mark.parametrize("gate", ["t3", "yes"])
+def test_approval_past_a_t3_gate_bonds_the_t3_attempt(world: World, gate: str) -> None:
+    _approval_step(world, gate)
+    result = world.run("approval")
+    assert result.returncode == 0, result.stderr
     assert world.meta("s-appr")["gc.outcome"] == "pass"
+    assert world.bead("s-appr")["status"] == "closed"
+    assert output(world, "s-appr") == nxt("t3")
+    assert "next: t3" in result.stdout and world.state["drained"] == 1
+
+
+@pytest.mark.parametrize("gate", ["", "maybe"])
+def test_approval_refuses_a_step_without_a_valid_gate(world: World, gate: str) -> None:
+    _approval_step(world, gate)
+    result = world.run("approval")
+    assert result.returncode == 1 and "is not a gate" in result.stderr
+    assert world.bead("s-appr")["status"] != "closed"
+
+
+def test_approval_refuses_a_step_without_its_attempt(world: World) -> None:
+    _approval_step(world, "t3", tier="")
+    result = world.run("approval")
+    assert result.returncode == 1 and "lite.tier" in result.stderr
+    assert world.bead("s-appr")["status"] != "closed"
 
 
 def test_land_and_close_anchor(world: World) -> None:
