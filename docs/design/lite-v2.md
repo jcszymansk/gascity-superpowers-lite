@@ -885,7 +885,7 @@ and 2c is phase 2's original goal, which nothing waits on.
   and finalize would work on a partial branch, and the root closes failed at finalize. So "Card
   repair and resume" is built before 2a. With it, a blocked item parks at a card gate with its
   item root open, the drain simply waits, and `implement` fails only when a human runs `abandon`.
-  What `abandon` does to the rest of the build is open question 5.
+  `abandon` then cancels the rest of the build (open question 5).
 - **Removed.** `superpowers-lite-development`, `-development-item`, `-implementation` and
   `superpowers-lite-task-review`, their step files under `assets/workflows/`, and their README
   rows. `superpowers-lite-implementation` drains an approved convoy without planning, which
@@ -958,7 +958,7 @@ then checked by compiling a patched lite-build with `gc formula show` in a throw
 | 2 | Does a `--var` on the lite-build sling reach drained item roots as `gc.var.*`? | Yes. `expandDrain` reads the runtime vars of the drain's workflow root, here the build root, and `ensureDrainItemRoot` copies all of them except `convoy_id`, `issue` and `bead_id` onto each item root. It is the code path lite-work uses, which the 2026-11-14 probe confirmed. |
 | 3 | Can a failed implement drain be resumed in place? | No. A closed drain (`gc.drain_state` succeeded or failed) is never processed again, and a reopened one reloads its persisted manifest with the same closed, failed item roots. Separately, a failed `implement` does not stop the stages after it: a graph v2 `needs` waits for a close, and only `abort_scope` scope members skip their siblings. Hence "Card repair and resume" before 2a. |
 | 4 | Can a step override change the run target inside an expanded formula (`plan-review`), or must lite ship its own expansion? | Open; needed for 2b only. |
-| 5 | What should `abandon` do when the item belongs to a lite-build? | Open, for the owner. Either `abandon` also closes the build's open stages as skipped, since a human has just given up on the build's work, or the stages run on the partial branch and the review reports what is missing. Wrapping the later stages in an `abort_scope` scope would mean overriding three inherited steps (summarize-implementation, review, finalize), each a full copy that a superpowers bump can break. |
+| 5 | What should `abandon` do when the item belongs to a lite-build? | Decided by the owner on 2026-12-12: `abandon` cancels the build. After failing the item it closes the build's open stages as skipped, so no review runs on a partial branch, and the root closes failed. Rejected: letting the stages run on the partial branch (review tokens spent on work a human has given up on), and an `abort_scope` scope around the later stages (three inherited superpowers steps copied whole, which a superpowers bump can break). |
 
 The patched lite-build compiled `implement` to `gc.drain_formula = superpowers-lite-work-item`
 on `superpowers-lite.operator`, with gc's default `gc.drain_on_item_failure = continue` for a
@@ -967,7 +967,7 @@ separate drain. Every item is dispatched; one whose blocker did not land fails a
 
 ### Building it
 
-1. Build "Card repair and resume", with the owner's answer to open question 5.
+1. Build "Card repair and resume", with `abandon` cancelling a lite-build (open question 5).
 2. Build 2a with its tests, including the summary writer in `close-anchor`.
 3. Run one real lite-build on 2a. gcexp's new `paintbrush` rig is the first candidate.
 4. Answer open question 4, build 2b, and run it on the next real build to take the
