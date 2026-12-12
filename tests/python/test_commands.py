@@ -751,7 +751,7 @@ def test_cut_card_finish_checks_only_the_first_card_at_head(world: World) -> Non
     assert result.returncode == 0, result.stderr
 
 
-def test_a_later_card_failing_at_its_base_is_blocked_by_the_card_without_an_executor(world: World) -> None:
+def test_a_later_card_failing_at_its_base_stops_at_a_card_gate_without_an_executor(world: World) -> None:
     prepared(world)
     world.draft(1).write_text(CARD)
     world.draft(2).write_text(without_baseline(CARD_2))
@@ -767,13 +767,16 @@ def test_a_later_card_failing_at_its_base_is_blocked_by_the_card_without_an_exec
     assert "lite.card.2.attempt.t1.finished_at" in world.meta(ANCHOR)
     verdict = verified(world, "t1", name="s-ver-c2")
     assert verdict.returncode == 0, verdict.stderr
-    assert output(world, "s-ver-c2") == {"next": []}
-    assert world.meta("s-ver-c2")["gc.outcome"] == "fail"
-    assert world.meta(ANCHOR)["lite.result"] == "blocked" and world.meta(ANCHOR)["lite.blocked_on"] == "card"
-    assert "grep -q polished src/app.txt" in world.meta(ANCHOR)["lite.blocked_reason"]
+    assert output(world, "s-ver-c2") == nxt("t1", gate="card")
+    assert world.meta("s-ver-c2")["gc.outcome"] == "pass"
+    anchor = world.meta(ANCHOR)
+    assert (anchor["lite.gate"], anchor["lite.gate_card"], anchor["lite.blocked_at"]) == ("card", "2", "t1")
+    assert "lite.result" not in anchor and "lite.blocked_on" not in anchor
+    assert "grep -q polished src/app.txt" in anchor["lite.blocked_reason"]
     mail = world.state["mail"]
-    assert len(mail) == 1 and mail[0]["subject"] == "blocked by its card: st-1"
+    assert len(mail) == 1 and mail[0]["subject"] == "card gate: st-1"
     assert "no stronger tier was tried" in mail[0]["body"]
+    assert str(world.card_dir(2) / "card.md") in mail[0]["body"]
 
 
 def test_a_later_card_cut_before_baselines_existed_gets_no_base_check(world: World) -> None:
@@ -1095,21 +1098,30 @@ def test_a_blocked_attempt_escalates(world: World) -> None:
     assert output(world, "s-ver-t1") == nxt("t2")
 
 
-def test_a_card_blocker_blocks_the_item_at_once_and_mails_a_human(world: World) -> None:
+def test_a_card_blocker_stops_the_item_at_a_card_gate_and_mails_a_human(world: World) -> None:
     sealed(world)
     world.claim_and_run("s-att-t1", "attempt", "attempt-start", tier="t1")
     finished = world.run("attempt-finish", "--blocker", "card", "--blocked", "done_when needs a main class the card forbids")
     assert finished.returncode == 0, finished.stderr
-    assert verified(world, "t1").returncode == 0
+    checked = verified(world, "t1")
+    assert checked.returncode == 0, checked.stderr
+    assert "next: a human card gate before t1" in checked.stdout
     findings = (world.card_dir() / "attempts" / "t1" / "findings.md").read_text()
     assert "the card cannot be met as written: done_when needs a main class" in findings
-    assert output(world, "s-ver-t1") == {"next": []}
-    assert world.meta("s-ver-t1")["gc.outcome"] == "fail"
-    assert world.meta(ANCHOR)["lite.result"] == "blocked" and world.meta(ANCHOR)["lite.blocked_on"] == "card"
-    assert world.meta(ANCHOR)["lite.blocked_reason"] == "done_when needs a main class the card forbids"
+    assert output(world, "s-ver-t1") == nxt("t1", gate="card")
+    assert world.meta("s-ver-t1")["gc.outcome"] == "pass"
+    anchor = world.meta(ANCHOR)
+    assert (anchor["lite.gate"], anchor["lite.gate_card"], anchor["lite.blocked_at"]) == ("card", "1", "t1")
+    assert anchor["lite.blocked_reason"] == "done_when needs a main class the card forbids"
+    assert "lite.result" not in anchor
     mail = world.state["mail"]
-    assert len(mail) == 1 and mail[0]["to"] == "human" and mail[0]["subject"] == "blocked by its card: st-1"
-    assert str(world.card_dir() / "attempts" / "t1" / "findings.md") in mail[0]["body"]
+    assert len(mail) == 1 and mail[0]["to"] == "human" and mail[0]["subject"] == "card gate: st-1"
+    body = mail[0]["body"]
+    assert str(world.card_dir() / "attempts" / "t1" / "findings.md") in body
+    assert str(world.card_dir() / "card.md") in body
+    assert "Why: done_when needs a main class the card forbids" in body
+    assert 'gc superpowers-lite resume --rig st st-1 --reason "<what was wrong with the card>"' in body
+    assert "gc superpowers-lite abandon --rig st st-1" in body
 
 
 def test_attempt_finish_needs_a_blocker_kind_with_blocked_and_only_then(world: World) -> None:
@@ -1220,7 +1232,11 @@ def test_review_rejection_at_t2_asks_a_human_for_t3(world: World) -> None:
     mail = world.state["mail"]
     assert len(mail) == 1 and mail[0]["to"] == "human"
     assert "gc superpowers-lite approve --rig st st-1" in mail[0]["body"]
+    assert "gc superpowers-lite abandon --rig st st-1" in mail[0]["body"]
     assert "wrong casing" in (world.card_dir() / "attempts" / "t2" / "findings.md").read_text()
+    anchor = world.meta(ANCHOR)
+    assert (anchor["lite.gate"], anchor["lite.gate_card"], anchor["lite.blocked_at"]) == ("t3", "1", "t2")
+    assert "next: a human t3 gate before t3" in result.stdout
 
 
 def test_rejection_at_t3_blocks_and_fails(world: World) -> None:
@@ -1289,6 +1305,117 @@ def test_approve_refuses_two_open_gates(world: World) -> None:
     assert world.bead("g-1")["status"] == "open" and world.bead("g-2")["status"] == "open"
 
 
+def test_approve_refuses_a_card_gate(world: World) -> None:
+    _open_gate(world)
+    state = world.state
+    state["beads"][ANCHOR]["metadata"]["lite.gate"] = "card"
+    world.save(state)
+    result = world.run("approve", ANCHOR)
+    assert result.returncode == 1 and "card gate" in result.stderr and "resume" in result.stderr
+    assert world.bead("g-1")["status"] == "open"
+
+
+def _bead(bead_id: str, meta: dict[str, str], blocked_by: tuple[str, ...] = (), **fields: str) -> dict[str, Any]:
+    deps = [{"id": b, "title": b, "status": "open", "dependency_type": "blocks"} for b in blocked_by]
+    return {"id": bead_id, "status": "open", "title": bead_id, "description": "", "assignee": "",
+            "issue_type": "task", "metadata": meta, "dependencies": deps, **fields}
+
+
+BUILD_STAGES = ("b-sum", "b-rev", "b-fin", "b-pub")
+
+
+def _gate_in_build(world: World, formula: str = "superpowers-lite-build", gate: str = "card") -> None:
+    """An item stopped at a gate, drained by a build whose later stages wait for the drain."""
+    _open_gate(world)
+    state = world.state
+    beads = state["beads"]
+    beads[ANCHOR]["metadata"].update({"lite.gate": gate, "lite.gate_card": "1", "lite.blocked_at": "t1"})
+    beads[ROOT]["metadata"]["gc.drain_control_id"] = "b-drain"
+    root = {"gc.root_bead_id": "b-root"}
+    beads["b-root"] = _bead("b-root", {**root, "gc.kind": "workflow", "gc.formula_name": formula})
+    beads["b-drain"] = _bead("b-drain", {**root, "gc.kind": "drain"})
+    beads["b-sum"] = _bead("b-sum", {**root, "gc.kind": "ralph"}, ("b-drain",))
+    beads["b-rev"] = _bead("b-rev", {**root}, ("b-sum",))
+    beads["b-fin"] = _bead("b-fin", {**root, "gc.kind": "ralph"}, ("b-rev",))
+    beads["b-pub"] = _bead("b-pub", {**root}, ("b-fin",))
+    beads["b-wf"] = _bead("b-wf", {**root, "gc.kind": "workflow-finalize"}, ("b-drain", *BUILD_STAGES))
+    beads["b-spec"] = _bead("b-spec", {**root, "gc.kind": "spec"}, issue_type="spec")
+    beads["b-done"] = {**_bead("b-done", {**root, "gc.outcome": "pass"}), "status": "closed"}
+    world.save(state)
+
+
+def _closed_order(world: World) -> list[str]:
+    return [call[4] for call in world.state["calls"] if call[:4] == ["bd", "--rig", "st", "close"]]
+
+
+def test_abandon_in_a_lite_build_cancels_its_later_stages_last_first_then_fails_the_item(world: World) -> None:
+    _gate_in_build(world)
+    result = world.run("abandon", "--rig", "st", "--reason", "the spec is wrong", ANCHOR, env=HUMAN_SHELL)
+    assert result.returncode == 0, result.stderr
+    assert _closed_order(world) == ["b-pub", "b-fin", "b-rev", "b-sum", "g-1"]
+    for stage in BUILD_STAGES:
+        assert world.bead(stage)["status"] == "closed" and world.meta(stage)["gc.outcome"] == "skipped"
+        assert "st-1 abandoned at its card gate" in world.bead(stage)["close_reason"]
+    for kept in ("b-drain", "b-wf", "b-spec", "b-root"):
+        assert world.bead(kept)["status"] == "open", kept
+    assert world.meta("b-done")["gc.outcome"] == "pass"
+    assert world.bead("g-1")["status"] == "closed" and world.meta("g-1")["gc.outcome"] == "fail"
+    anchor = world.meta(ANCHOR)
+    assert anchor["lite.result"] == "abandoned" and anchor["lite.abandoned_reason"] == "the spec is wrong"
+    assert anchor["lite.abandoned_gate"] == "card" and anchor["lite.abandoned_at"]
+    assert not {"lite.gate", "lite.gate_card", "lite.blocked_at"} & set(anchor)
+    assert "Cancelled build b-root: 4 open stage beads" in result.stdout
+
+
+def test_abandon_outside_a_lite_build_fails_only_the_item(world: World) -> None:
+    _gate_in_build(world, formula="superpowers-lite-work", gate="t3")
+    result = world.run("abandon", ANCHOR)
+    assert result.returncode == 0, result.stderr
+    assert _closed_order(world) == ["g-1"]
+    assert world.meta("g-1")["gc.outcome"] == "fail"
+    assert world.meta(ANCHOR)["lite.abandoned_reason"] == "no reason given"
+    assert world.meta(ANCHOR)["lite.abandoned_gate"] == "t3"
+    assert "Cancelled build" not in result.stdout
+
+
+def test_abandon_without_a_drain_control_fails_only_the_item(world: World) -> None:
+    _open_gate(world)
+    result = world.run("abandon", ANCHOR)
+    assert result.returncode == 0, result.stderr
+    assert _closed_order(world) == ["g-1"]
+
+
+def test_abandon_changes_nothing_when_a_later_stage_is_already_claimed(world: World) -> None:
+    _gate_in_build(world)
+    state = world.state
+    state["beads"]["b-rev"].update({"status": "in_progress", "assignee": "someone"})
+    world.save(state)
+    result = world.run("abandon", ANCHOR)
+    assert result.returncode == 1 and "b-rev" in result.stderr and "already claimed" in result.stderr
+    assert _closed_order(world) == []
+    assert world.bead("g-1")["status"] == "open"
+    assert "lite.result" not in world.meta(ANCHOR) and world.meta(ANCHOR)["lite.gate"] == "card"
+
+
+def test_abandon_refuses_an_item_without_exactly_one_open_gate(world: World) -> None:
+    state = world.state
+    state["beads"][ROOT]["metadata"]["lite.anchor_id"] = ANCHOR
+    world.save(state)
+    result = world.run("abandon", ANCHOR)
+    assert result.returncode == 1 and "found 0" in result.stderr
+    assert "lite.result" not in world.meta(ANCHOR)
+
+
+def test_abandon_refuses_stages_waiting_on_each_other_in_a_cycle(world: World) -> None:
+    _gate_in_build(world)
+    state = world.state
+    state["beads"]["b-sum"]["dependencies"].append({"id": "b-pub", "title": "b-pub", "status": "open", "dependency_type": "blocks"})
+    world.save(state)
+    result = world.run("abandon", ANCHOR)
+    assert result.returncode == 1 and "cycle" in result.stderr
+    assert _closed_order(world) == [] and world.bead("g-1")["status"] == "open"
+
+
 def test_every_bd_call_names_the_rig(world: World) -> None:
     sealed(world)
     bd_calls = [call for call in world.state["calls"] if call[:1] == ["bd"]]
@@ -1305,6 +1432,9 @@ def _approval_step(world: World, gate: str, tier: str = "t3") -> None:
 
 @pytest.mark.parametrize("gate", ["t3", "yes"])
 def test_approval_past_a_t3_gate_bonds_the_t3_attempt(world: World, gate: str) -> None:
+    state = world.state
+    state["beads"][ANCHOR]["metadata"].update({"lite.gate": "t3", "lite.gate_card": "1", "lite.blocked_at": "t2"})
+    world.save(state)
     _approval_step(world, gate)
     result = world.run("approval")
     assert result.returncode == 0, result.stderr
@@ -1312,6 +1442,7 @@ def test_approval_past_a_t3_gate_bonds_the_t3_attempt(world: World, gate: str) -
     assert world.bead("s-appr")["status"] == "closed"
     assert output(world, "s-appr") == nxt("t3")
     assert "next: t3" in result.stdout and world.state["drained"] == 1
+    assert not {"lite.gate", "lite.gate_card", "lite.blocked_at"} & set(world.meta(ANCHOR))
 
 
 @pytest.mark.parametrize("gate", ["", "maybe"])

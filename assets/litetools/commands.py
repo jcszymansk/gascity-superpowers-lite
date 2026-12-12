@@ -62,6 +62,13 @@ BASE_CHECKED = "lite.base_checked"
 before it has no way to explain a command that fails at its base, so its
 base check would block a sound card."""
 OPEN_STATUSES = ("open", "in_progress")
+GATE = "lite.gate"
+"""The kind of the human gate the item waits at (``t3`` or ``card``), set when
+verify opens it and removed when the gate is passed or the item abandoned."""
+GATE_RECORDS = (GATE, "lite.gate_card", "lite.blocked_at")
+"""What the anchor records about the open gate: its kind, the card it stopped
+and the attempt that stopped it."""
+LITE_BUILD = "superpowers-lite-build"
 _DRAFT_NAME = re.compile(r"(?P<number>[1-9][0-9]*)\.md")
 
 
@@ -1172,16 +1179,17 @@ def _approved_commit(files: CardLayout, attempt: Attempt) -> Result[str, str]:
 
 
 def _decision_metadata(
-    item: Item, scope: CardScope, attempt: Attempt, verdict: Verdict, decision: Decision, why: str,
-    blocker: Blocker | None, blocked_why: str,
+    item: Item, scope: CardScope, attempt: Attempt, verdict: Verdict, decision: Decision, why: str, blocked_why: str
 ) -> Result[dict[str, str], str]:
     """Return what the anchor records about a verified attempt.
 
     An approval that leaves cards to do moves the anchor to the next card and
     records where that card starts; the last card's approval records the
-    tier the whole item passed at, which ``land`` requires. A blocked item
-    records ``blocked_why`` whole as ``lite.blocked_reason``, so whoever
-    redoes the item reads the reason without opening the artifacts.
+    tier the whole item passed at, which ``land`` requires. A blocked item,
+    or one stopped at a card gate, records ``blocked_why`` whole as
+    ``lite.blocked_reason``, so whoever repairs or redoes the item reads the
+    reason without opening the artifacts. An open gate is recorded in
+    ``GATE_RECORDS``.
     """
     ref = scope.ref
     approved = verdict is Verdict.APPROVE
@@ -1207,40 +1215,53 @@ def _decision_metadata(
         }
     if decision.action is Action.BLOCKED:
         values["lite.result"] = "blocked"
-        values["lite.blocked_on"] = "card" if blocker is Blocker.CARD else "tiers"
+        values["lite.blocked_on"] = "tiers"
+        values["lite.blocked_reason"] = blocked_why
+    if decision.gate is not Gate.NO:
+        values |= {GATE: decision.gate.value, "lite.gate_card": str(ref.number), "lite.blocked_at": attempt.key}
+    if decision.gate is Gate.CARD:
         values["lite.blocked_reason"] = blocked_why
     return Ok(values)
 
 
 def _record_decision(
     ctx: Ctx, item: Item, scope: CardScope, attempt: Attempt, verdict: Verdict, decision: Decision, why: str,
-    blocker: Blocker | None, blocked_why: str,
+    blocked_why: str,
 ) -> Result[None, str]:
-    values = _decision_metadata(item, scope, attempt, verdict, decision, why, blocker, blocked_why)
+    values = _decision_metadata(item, scope, attempt, verdict, decision, why, blocked_why)
     if isinstance(values, Err):
         return values
     recorded = ctx.gc.set_metadata(item.anchor.bead_id, values.value)
     if isinstance(recorded, Err):
         return recorded
     which = "" if scope.ref.total == 1 else f" on {scope.ref.label}"
+    anchor_id, rig = item.anchor.bead_id, ctx.env.rig
     if decision.gate is Gate.T3:
         _mail_human(
             ctx,
-            f"t3 approval needed: {item.anchor.bead_id}",
-            f"{item.anchor.bead_id} ({item.anchor.title}) failed at t1 and t2{which}: {why}\n"
+            f"t3 approval needed: {anchor_id}",
+            f"{anchor_id} ({item.anchor.title}) failed at t1 and t2{which}: {why}\n"
             f"Findings: {scope.files.findings(attempt)}\n"
-            f"Approve a t3 attempt with: gc superpowers-lite approve --rig {ctx.env.rig} {item.anchor.bead_id}\n"
+            f"Approve a t3 attempt with: gc superpowers-lite approve --rig {rig} {anchor_id}\n"
+            f"Or give the item up with: gc superpowers-lite abandon --rig {rig} {anchor_id}\n"
+            f"{_abandon_note()}\n"
             "Leave it to keep the item waiting.",
         )
-    elif decision.action is Action.BLOCKED and blocker is Blocker.CARD:
+    elif decision.gate is Gate.CARD:
         _mail_human(
             ctx,
-            f"blocked by its card: {item.anchor.bead_id}",
-            f"{item.anchor.bead_id} ({item.anchor.title}) stopped at {attempt.key}{which}: the card cannot be met as\n"
-            "written, so no stronger tier was tried, and the item has failed.\n"
-            f"Findings: {scope.files.findings(attempt)}\n"
+            f"card gate: {anchor_id}",
+            f"{anchor_id} ({item.anchor.title}) stopped at {attempt.key}{which}: the card cannot be met as written,\n"
+            "so no stronger tier was tried. The item waits, with its worktree and its place in the drain.\n"
+            f"Why: {blocked_why}\n"
             f"Card: {scope.files.card}\n"
-            f"Every attempt's findings, diff and report: {scope.files.root}",
+            f"Findings: {scope.files.findings(attempt)}\n"
+            f"Every attempt's findings, diff and report: {scope.files.root}\n"
+            "Repair the card file, then run:\n"
+            f'  gc superpowers-lite resume --rig {rig} {anchor_id} --reason "<what was wrong with the card>"\n'
+            "Or give the item up:\n"
+            f"  gc superpowers-lite abandon --rig {rig} {anchor_id}\n"
+            f"{_abandon_note()}",
         )
     elif decision.action is Action.BLOCKED:
         _mail_human(
@@ -1252,6 +1273,13 @@ def _record_decision(
             f"Every attempt's findings, diff and report: {scope.files.root}",
         )
     return Ok(None)
+
+
+def _abandon_note() -> str:
+    return (
+        "Abandoning fails the item; in a superpowers-lite-build it also cancels the build's stages "
+        "after implement, and the build fails."
+    )
 
 
 def _mail_human(ctx: Ctx, subject: str, body: str) -> None:
@@ -1276,7 +1304,7 @@ def _close_verify(
     if isinstance(limits, Err):
         return limits
     decision = decide(attempt, verdict, blocker, scope.ref.is_last, limits.value)
-    recorded = _record_decision(ctx, item, scope, attempt, verdict, decision, why, blocker, blocked_why)
+    recorded = _record_decision(ctx, item, scope, attempt, verdict, decision, why, blocked_why)
     if isinstance(recorded, Err):
         return recorded
     which = "" if scope.ref.total == 1 else f"{scope.ref.label} "
@@ -1288,6 +1316,8 @@ def _close_verify(
         return closed
     if verdict is Verdict.APPROVE and not scope.ref.is_last:
         next_name = f"t1 on card {scope.ref.number + 1} of {scope.ref.total}"
+    elif decision.gate is not Gate.NO and decision.next_attempt is not None:
+        next_name = f"a human {decision.gate.value} gate before {decision.next_attempt.key}"
     else:
         next_name = decision.next_attempt.key if decision.next_attempt is not None else decision.action.value
     return Ok(Done(f"Verdict recorded: {verdict.value}; next: {next_name}.", drain=True))
@@ -1686,7 +1716,7 @@ def approval(ctx: Ctx) -> Outcome:
     found = _claimed_step(ctx, "approval")
     if isinstance(found, Err):
         return found
-    step = found.value.step
+    step, anchor = found.value.step, found.value.anchor
     gate = parse_gate(step.meta("lite.gate"))
     if isinstance(gate, Err):
         return Err(f"step {step.bead_id} has {gate.error}")
@@ -1696,6 +1726,9 @@ def approval(ctx: Ctx) -> Outcome:
     if gate.value is not Gate.T3:
         return Err(f"step {step.bead_id} guards a {gate.value.value} gate, which this pack version cannot pass")
     decision = past_gate(attempt.value)
+    cleared = ctx.gc.unset_metadata(anchor.bead_id, GATE_RECORDS)
+    if isinstance(cleared, Err):
+        return cleared
     closed = _close_step(
         ctx, step, "pass", f"a human approved the {attempt.value.key} attempt",
         {"gc.output_json": decision.output_json},
@@ -1703,43 +1736,211 @@ def approval(ctx: Ctx) -> Outcome:
     return closed if isinstance(closed, Err) else Ok(Done(f"Approval recorded; next: {attempt.value.key}.", drain=True))
 
 
+@dataclass(frozen=True, slots=True)
+class OpenGate:
+    """The human gate an item waits at.
+
+    Attributes:
+        anchor: The work bead.
+        item_root_id: The item's workflow root.
+        gate_id: The gate bead.
+        kind: ``t3`` or ``card``.
+    """
+
+    anchor: Bead
+    item_root_id: str
+    gate_id: str
+    kind: Gate
+
+
+def _list_json(gc: Gc, *args: str) -> Result[list[dict[str, object]], str]:
+    listed = gc.bd("list", *args, "--json")
+    if isinstance(listed, Err):
+        return listed
+    try:
+        data = json.loads(listed.value)
+    except json.JSONDecodeError:
+        return Err("gc bd list printed unexpected JSON")
+    if not isinstance(data, list) or not all(isinstance(entry, dict) and isinstance(entry.get("id"), str) for entry in data):
+        return Err("gc bd list printed unexpected JSON")
+    return Ok(data)
+
+
+def _open_gate(gc: Gc, anchor_id: str) -> Result[OpenGate, str]:
+    """Find the one open human gate of the item serving ``anchor_id``."""
+    roots = _list_json(
+        gc, "--metadata-field", f"lite.anchor_id={anchor_id}", "--all", "--include-ephemeral", "--limit", "0"
+    )
+    if isinstance(roots, Err):
+        return roots
+    found: list[tuple[str, str]] = []
+    for root in roots.value:
+        if root.get("status") == "closed":
+            continue
+        root_id = str(root["id"])
+        gates = _list_json(
+            gc, "--metadata-field", f"gc.root_bead_id={root_id}", "--type", "gate",
+            "--include-gates", "--include-ephemeral", "--status", "open,in_progress", "--limit", "0",
+        )
+        if isinstance(gates, Err):
+            return gates
+        found += [(root_id, str(g["id"])) for g in gates.value]
+    if len(found) != 1:
+        return Err(f"expected one open gate for {anchor_id}, found {len(found)}: {', '.join(g for _, g in found)}")
+    anchor = gc.show(anchor_id)
+    if isinstance(anchor, Err):
+        return anchor
+    # Items whose gate opened before gates were recorded on the anchor had only t3 gates.
+    kind = parse_gate(anchor.value.meta(GATE) or Gate.T3.value)
+    if isinstance(kind, Err):
+        return Err(f"{anchor_id} has {kind.error}")
+    root_id, gate_id = found[0]
+    return Ok(OpenGate(anchor.value, root_id, gate_id, kind.value))
+
+
 def approve(gc: Gc, anchor_id: str) -> Outcome:
     """Human command: close the open t3 gate of the item serving ``anchor_id``.
 
     Needs no agent environment, so a human can run it from any shell; ``gc``
-    names the rig whose store holds the item.
+    names the rig whose store holds the item. A card gate is refused: the
+    card needs a repair first (``resume``), or the item gives up (``abandon``).
     """
-    roots = gc.bd(
-        "list", "--metadata-field", f"lite.anchor_id={anchor_id}", "--all",
-        "--include-ephemeral", "--limit", "0", "--json",
-    )
-    if isinstance(roots, Err):
-        return roots
-    try:
-        root_ids = [r["id"] for r in json.loads(roots.value) if r.get("status") != "closed"]
-    except (json.JSONDecodeError, KeyError, TypeError):
-        return Err("gc bd list printed unexpected JSON")
-    gates: list[str] = []
-    for root_id in root_ids:
-        listed = gc.bd(
-            "list", "--metadata-field", f"gc.root_bead_id={root_id}", "--type", "gate",
-            "--include-gates", "--include-ephemeral", "--status", "open,in_progress", "--limit", "0", "--json",
+    gate = _open_gate(gc, anchor_id)
+    if isinstance(gate, Err):
+        return gate
+    if gate.value.kind is not Gate.T3:
+        return Err(
+            f"{anchor_id} waits at a card gate, not a t3 gate: repair its card and run "
+            f"`gc superpowers-lite resume`, or give it up with `gc superpowers-lite abandon`"
         )
-        if isinstance(listed, Err):
-            return listed
-        try:
-            gates += [g["id"] for g in json.loads(listed.value)]
-        except (json.JSONDecodeError, KeyError, TypeError):
-            return Err("gc bd list printed unexpected JSON")
-    if len(gates) != 1:
-        return Err(f"expected one open t3 gate for {anchor_id}, found {len(gates)}: {', '.join(gates)}")
     # The item's steps share an abort_scope scope, and gc counts a member closed
     # without gc.outcome=pass as failed: the approval would abort the t3 attempt it opens.
-    passed = gc.set_metadata(gates[0], {"gc.outcome": "pass"})
+    passed = gc.set_metadata(gate.value.gate_id, {"gc.outcome": "pass"})
     if isinstance(passed, Err):
         return passed
-    closed = gc.close(gates[0], f"t3 attempt approved for {anchor_id}")
-    return closed if isinstance(closed, Err) else Ok(Done(f"Approved: closed gate {gates[0]}."))
+    closed = gc.close(gate.value.gate_id, f"t3 attempt approved for {anchor_id}")
+    return closed if isinstance(closed, Err) else Ok(Done(f"Approved: closed gate {gate.value.gate_id}."))
+
+
+def _lite_build_root(gc: Gc, item_root_id: str) -> Result[Bead | None, str]:
+    """Return the superpowers-lite-build workflow whose implement drain started this item, or None.
+
+    The drain stamps its control bead on each item root it starts, and the
+    control belongs to the build's workflow root.
+    """
+    item_root = gc.show(item_root_id)
+    if isinstance(item_root, Err):
+        return item_root
+    control_id = item_root.value.meta("gc.drain_control_id")
+    if not control_id:
+        return Ok(None)
+    control = gc.show(control_id)
+    if isinstance(control, Err):
+        return control
+    build_id = control.value.meta("gc.root_bead_id")
+    if not build_id:
+        return Err(f"drain {control_id} has no gc.root_bead_id")
+    build = gc.show(build_id)
+    if isinstance(build, Err):
+        return build
+    return Ok(build.value if build.value.meta("gc.formula_name") == LITE_BUILD else None)
+
+
+def _stages_to_cancel(gc: Gc, build: Bead) -> Result[list[Bead], str]:
+    """Return the build's open stage beads in the order to close them: every bead before those it waits for.
+
+    Left open: the implement drain, which fails once the abandoned item does,
+    and workflow-finalize, which then closes the build root as failed, with
+    the spec sidecars it closes itself. Everything else still open waits,
+    directly or not, for the drain, so closing the beads that wait on others
+    first never lets a bead become ready.
+    """
+    listed = _list_json(
+        gc, "--metadata-field", f"gc.root_bead_id={build.bead_id}", "--include-gates", "--include-ephemeral",
+        "--status", "open,in_progress", "--limit", "0",
+    )
+    if isinstance(listed, Err):
+        return listed
+    keep_kinds = {"drain", "workflow-finalize", "workflow"}
+    candidates: dict[str, Bead] = {}
+    for entry in listed.value:
+        if entry.get("issue_type") == "spec" or entry["id"] == build.bead_id:
+            continue
+        shown = gc.show(str(entry["id"]))
+        if isinstance(shown, Err):
+            return shown
+        stage = shown.value
+        if stage.meta("gc.kind") in keep_kinds:
+            continue
+        if stage.status == "in_progress" or stage.assignee:
+            return Err(f"{stage.bead_id} ({stage.title}) of build {build.bead_id} is already claimed; nothing was changed")
+        candidates[stage.bead_id] = stage
+    ordered: list[Bead] = []
+    left = dict(candidates)
+    while left:
+        waited_on = {b.bead_id for bead in left.values() for b in bead.blocked_by}
+        free = [bead for bead_id, bead in sorted(left.items()) if bead_id not in waited_on]
+        if not free:
+            return Err(f"the open stages of build {build.bead_id} wait on each other in a cycle: {', '.join(sorted(left))}")
+        ordered += free
+        for bead in free:
+            del left[bead.bead_id]
+    return Ok(ordered)
+
+
+def abandon(gc: Gc, anchor_id: str, reason: str | None) -> Outcome:
+    """Human command: give up the item serving ``anchor_id`` at its open gate.
+
+    The gate closes as failed, which aborts the item's scope, so the item
+    fails as a blocked one did before card gates. When a superpowers-lite-build
+    started the item, the build's stages after implement are closed as skipped
+    first, so no review runs on a branch missing the item's work, and the
+    build fails. If that cannot be done, nothing changes and the gate stays open.
+    """
+    gate = _open_gate(gc, anchor_id)
+    if isinstance(gate, Err):
+        return gate
+    why = (reason or "").strip() or "no reason given"
+    build = _lite_build_root(gc, gate.value.item_root_id)
+    if isinstance(build, Err):
+        return build
+    cancelled: list[str] = []
+    if build.value is not None:
+        stages = _stages_to_cancel(gc, build.value)
+        if isinstance(stages, Err):
+            return stages
+        for stage in stages.value:
+            log.info("abandon %s: skipping %s (%s) of build %s", anchor_id, stage.bead_id, stage.title, build.value.bead_id)
+            skipped = gc.set_metadata(stage.bead_id, {"gc.outcome": "skipped"})
+            if isinstance(skipped, Err):
+                return Err(f"{skipped.error} (closed so far: {', '.join(cancelled) or 'none'}; the gate is still open)")
+            closed = gc.close(stage.bead_id, f"build cancelled: {anchor_id} abandoned at its {gate.value.kind.value} gate")
+            if isinstance(closed, Err):
+                return Err(f"{closed.error} (closed so far: {', '.join(cancelled) or 'none'}; the gate is still open)")
+            cancelled.append(stage.bead_id)
+    recorded = gc.set_metadata(
+        anchor_id,
+        {"lite.result": "abandoned", "lite.abandoned_at": _now(), "lite.abandoned_reason": why,
+         "lite.abandoned_gate": gate.value.kind.value},
+    )
+    if isinstance(recorded, Err):
+        return recorded
+    cleared = gc.unset_metadata(anchor_id, GATE_RECORDS)
+    if isinstance(cleared, Err):
+        return cleared
+    failed = gc.set_metadata(gate.value.gate_id, {"gc.outcome": "fail"})
+    if isinstance(failed, Err):
+        return failed
+    closed = gc.close(gate.value.gate_id, f"abandoned by a human: {why}"[:500])
+    if isinstance(closed, Err):
+        return closed
+    lines = [f"Abandoned {anchor_id}: closed gate {gate.value.gate_id} as failed, so the item fails."]
+    if build.value is not None:
+        lines.append(
+            f"Cancelled build {build.value.bead_id}: {len(cancelled)} open stage beads closed as skipped; "
+            "it fails once its implement drain finishes."
+        )
+    return Ok(Done("\n".join(lines)))
 
 
 def land(ctx: Ctx) -> Outcome:

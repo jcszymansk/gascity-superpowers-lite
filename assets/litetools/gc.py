@@ -149,6 +149,13 @@ class Gc:
         out = self.bd(*args)
         return out if isinstance(out, Err) else Ok(None)
 
+    def unset_metadata(self, bead_id: str, keys: tuple[str, ...]) -> Result[None, str]:
+        """Remove metadata ``keys`` from a bead; a key it does not have is fine."""
+        if not keys:
+            return Ok(None)
+        out = self.bd("update", bead_id, *(f"--unset-metadata={key}" for key in keys))
+        return out if isinstance(out, Err) else Ok(None)
+
     def close(self, bead_id: str, reason: str) -> Result[None, str]:
         """Close one bead with a reason."""
         if not bead_id.strip():

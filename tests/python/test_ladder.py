@@ -128,16 +128,16 @@ def test_a_blocker_escalates_at_once_whatever_the_budget_leaves(tier: Tier, acti
     assert decision.action is action
 
 
-@pytest.mark.parametrize("attempt", [first_attempt(Tier.T1), Attempt(Tier.T1, 1, 2), first_attempt(Tier.T2)])
+@pytest.mark.parametrize("attempt", [first_attempt(Tier.T1), Attempt(Tier.T1, 1, 2), first_attempt(Tier.T2), Attempt(Tier.T3, 2, 2)])
 @pytest.mark.parametrize("verdict", [Verdict.CORRECT, Verdict.RESTART])
 @pytest.mark.parametrize("last_card", [False, True])
-def test_a_card_blocker_blocks_at_once_without_a_higher_tier_or_the_gate(
+def test_a_card_blocker_opens_a_card_gate_before_the_first_t1_attempt(
     attempt: Attempt, verdict: Verdict, last_card: bool
 ) -> None:
     decision = decide(attempt, verdict, Blocker.CARD, last_card, WIDE)
-    assert decision.action is Action.BLOCKED and decision.next_attempt is None and decision.gate is Gate.NO
-    assert decision.outcome == "fail"
-    assert next_of(decision.output_json) == []
+    assert decision.action is Action.T1 and decision.next_attempt == first_attempt(Tier.T1)
+    assert decision.gate is Gate.CARD and decision.outcome == "pass"
+    assert next_of(decision.output_json) == [entry("t1", gate="card")]
 
 
 def test_tier_limits_allow_only_attempts_inside_them() -> None:

@@ -23,6 +23,9 @@ from litetools.result import Err
 
 log = logging.getLogger("litetools")
 
+HUMAN_COMMANDS = ("approve", "abandon")
+"""Commands a human runs from any shell: they need no agent environment."""
+
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="gc superpowers-lite")
@@ -50,6 +53,10 @@ def _parser() -> argparse.ArgumentParser:
     approve = sub.add_parser("approve")
     approve.add_argument("--rig", help="the rig that holds the work bead (default: $GC_RIG, else the current directory's)")
     approve.add_argument("anchor", help="the work bead whose t3 attempt to approve")
+    give_up = sub.add_parser("abandon")
+    give_up.add_argument("--rig", help="the rig that holds the work bead (default: $GC_RIG, else the current directory's)")
+    give_up.add_argument("--reason", help="why the item is given up, recorded on the work bead")
+    give_up.add_argument("anchor", help="the work bead to give up at its open gate")
     return parser
 
 
@@ -107,9 +114,12 @@ def main(argv: Sequence[str], environ: Mapping[str, str]) -> int:
     binary = environ.get("LITE_GC_BIN", "gc")
     if args.command == "done-when-run":
         return donewhen.run_detached(Path(args.state_dir))
-    if args.command == "approve":
+    if args.command in HUMAN_COMMANDS:
         rig = args.rig or environ.get("GC_RIG", "").strip()
-        return _report(args.command, commands.approve(Gc(binary, dict(environ), rig), args.anchor), None)
+        human_gc = Gc(binary, dict(environ), rig)
+        if args.command == "approve":
+            return _report(args.command, commands.approve(human_gc, args.anchor), None)
+        return _report(args.command, commands.abandon(human_gc, args.anchor, args.reason), None)
     env = load_env(environ)
     if isinstance(env, Err):
         print(f"gc superpowers-lite {args.command}: {env.error}", file=sys.stderr)

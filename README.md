@@ -125,8 +125,8 @@ Each bead becomes one item, run by the pack's own agents, each step in a fresh s
    to `human` and an approval, to `executor-t3` (see "Approving a T3 attempt"); a later T3 round or
    attempt needs no second approval. An executor that reports a blocker in the work
    (`--blocker work`) escalates at once; a blocker in the card (`--blocker card`, or a later card
-   failing its base check) fails the item at once with a mail to `human`, since every tier would
-   get the same card. When
+   failing its base check) stops the item at a card gate with a mail to `human`, since every tier
+   would get the same card (see "Card gates"). When
    T3's budget runs out the item fails and `human` gets a mail with the findings. Each tier's
    budget is set below.
 6. `operator` lands every card's work on the item's target branch at once and closes the bead.
@@ -206,7 +206,29 @@ gc superpowers-lite approve --rig <rig> <bead>
 ```
 
 It closes the item's approval gate and needs no agent environment. Leave the mail alone to keep
-the item waiting.
+the item waiting, or give the item up with `abandon` (see "Giving up an item").
+
+### Card gates
+
+A card that cannot be met as written stops its item at a card gate instead of failing it. The
+item keeps its worktree, the commits of the cards that passed and its place in the drain, so the
+items after it wait. The mail to `human` names the card file, the executor's reason and the
+findings; the work bead records the gate (`lite.gate = card`, `lite.gate_card`, `lite.blocked_at`)
+and the reason (`lite.blocked_reason`). `approve` refuses a card gate.
+
+### Giving up an item
+
+```sh
+gc superpowers-lite abandon --rig <rig> <bead> [--reason "<why>"]
+```
+
+closes the item's open gate, card or T3, as failed, so the item fails, and records
+`lite.result = abandoned` with the reason on the work bead. When the item belongs to a
+`superpowers-lite-build`, `abandon` first cancels the build: it closes the build's open stage
+beads after implement as skipped, the last stages first, so none becomes ready on the way, and
+leaves the implement drain and `workflow-finalize` open. The build then fails once its drain
+finishes, and no review runs on a branch missing the abandoned work. If a later stage is already
+claimed, `abandon` changes nothing.
 
 ### Agents and model slots
 

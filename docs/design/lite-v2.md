@@ -748,6 +748,19 @@ on revision 2", not "passed at T1".
 `resume` after a repair, or `abandon --rig <rig> <bead>`, which closes the gate as failed and
 fails the item as today.
 
+**Abandon** (built 2026-12-12, step 2) works at either gate and records `lite.result = abandoned`,
+the reason and the gate's kind. In a `superpowers-lite-build` it first cancels the build, as the
+owner decided (Phase 2, open question 5). gc has no workflow cancel, and `gc convoy delete --force`
+also rewrites the outcomes of closed beads, so `abandon` closes the build's open beads itself, as
+skipped: every one but the implement drain, `workflow-finalize` and the spec sidecars finalize
+closes. They all wait, directly or not, for the drain, and `abandon` closes a bead only once no
+other open bead waits on it, so none becomes ready on the way. The drain then fails with the item,
+and `workflow-finalize` closes the root as failed. The build is found through the item root's
+`gc.drain_control_id` and the control's workflow root, whose `gc.formula_name` must be
+`superpowers-lite-build`. A stage already claimed, or stages that wait on each other in a cycle,
+refuse the whole command before anything changes; the gate closes last, so a refused or
+interrupted `abandon` can be run again.
+
 #### Rejected
 
 - **Dispatch the bead again.** The cut, the passed cards and the drain position are all lost.

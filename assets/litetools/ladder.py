@@ -10,7 +10,8 @@ every round after the first continues from the previous round's commit::
     restart ─ attempts left ──────► next attempt at this tier, from the card's base
             └ last attempt ───────► escalate: t1 ► t2 ► (human gate) t3 ► blocked
     executor blocker: work ───────► escalate at once
-    executor blocker: card ───────► blocked at once, whatever the tier
+    executor blocker: card ───────► card gate, whatever the tier: a human repairs
+                                    the card (resume) or gives the item up (abandon)
 
 An item whose bead was cut into several cards climbs the ladder once per card,
 in card order; every card starts again at t1. Only the last card's approval
@@ -20,8 +21,11 @@ A blocker skips the tier's remaining rounds and attempts, because the same
 model would stop at the same place. A blocker in the card itself (a
 ``done_when`` command that fails without the change, rules that contradict
 each other or the code) skips the higher tiers too: they would get the same
-card and stop at the same place, so the item stops for a human. The human gate opens once, when a card
-first escalates into t3, not again for later t3 attempts or rounds.
+card and stop at the same place. The item waits at a card gate instead, with
+its worktree and its place in the drain, and its next attempt is the first T1
+attempt on the repaired card, unless the human escalates. The T3 gate opens
+once, when a card first escalates into t3, not again for later t3 attempts or
+rounds.
 
 The verify step writes the decision as ``gc.output_json``; its
 ``on_complete`` bonds ``superpowers-lite-next`` once per entry of ``next``.
@@ -266,7 +270,8 @@ def decide(
         verdict: Approve, correct or restart.
         blocker: What the executor reported as blocking it, or None when it
             reported none. Another session of the same model would hit a
-            ``WORK`` blocker again, and every tier a ``CARD`` blocker.
+            ``WORK`` blocker again, and every tier a ``CARD`` blocker, which
+            therefore waits for a human at a card gate.
         last_card: False when the item has cards after the one ``attempt``
             served, so an approval moves on to the next card instead of landing.
         limits: The budget of ``attempt``'s tier.
@@ -274,7 +279,7 @@ def decide(
     if verdict is Verdict.APPROVE:
         return _next(Action.LAND, None) if last_card else _next(Action.T1, first_attempt(Tier.T1))
     if blocker is Blocker.CARD:
-        return _blocked()
+        return _next(Action.T1, first_attempt(Tier.T1), Gate.CARD)
     if blocker is Blocker.WORK:
         return _escalate(attempt.tier)
     action = Action(attempt.tier.value)
