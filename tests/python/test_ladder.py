@@ -128,14 +128,18 @@ def test_a_blocker_escalates_at_once_whatever_the_budget_leaves(tier: Tier, acti
     assert decision.action is action
 
 
-@pytest.mark.parametrize("attempt", [first_attempt(Tier.T1), Attempt(Tier.T1, 1, 2), first_attempt(Tier.T2), Attempt(Tier.T3, 2, 2)])
+@pytest.mark.parametrize(
+    "attempt",
+    [first_attempt(Tier.T1), Attempt(Tier.T1, 1, 2), first_attempt(Tier.T2), Attempt(Tier.T3, 2, 2), Attempt(Tier.T2, 1, 2, 3)],
+)
 @pytest.mark.parametrize("verdict", [Verdict.CORRECT, Verdict.RESTART])
 @pytest.mark.parametrize("last_card", [False, True])
-def test_a_card_blocker_opens_a_card_gate_before_the_first_t1_attempt(
+def test_a_card_blocker_opens_a_card_gate_before_t1_on_the_next_revision(
     attempt: Attempt, verdict: Verdict, last_card: bool
 ) -> None:
     decision = decide(attempt, verdict, Blocker.CARD, last_card, WIDE)
-    assert decision.action is Action.T1 and decision.next_attempt == first_attempt(Tier.T1)
+    assert decision.action is Action.T1
+    assert decision.next_attempt == first_attempt(Tier.T1, attempt.revision + 1)
     assert decision.gate is Gate.CARD and decision.outcome == "pass"
     assert next_of(decision.output_json) == [entry("t1", gate="card")]
 
@@ -224,3 +228,38 @@ def test_past_a_gate_the_guarded_attempt_runs_without_a_second_gate(attempt: Att
     assert decision.action is Action(attempt.tier.value) and decision.next_attempt == attempt
     assert decision.gate is Gate.NO and decision.outcome == "pass"
     assert next_of(decision.output_json) == [entry(attempt.tier.value, attempt.number, attempt.round)]
+
+
+@pytest.mark.parametrize(
+    ("attempt", "key"),
+    [
+        (Attempt(Tier.T1, 1, 1, 2), "v2.t1"),
+        (Attempt(Tier.T1, 1, 2, 2), "v2.t1.r2"),
+        (Attempt(Tier.T3, 2, 3, 11), "v11.t3.a2.r3"),
+        (Attempt(Tier.T2, 1, 1, 1), "t2"),
+    ],
+)
+def test_a_revision_after_the_first_leads_the_attempt_key_and_parses_back(attempt: Attempt, key: str) -> None:
+    assert attempt.key == key
+    assert parse_attempt(key) == Ok(attempt)
+
+
+@pytest.mark.parametrize("key", ["v1.t1", "v0.t1", "v2", "v2t1", "t1.v2", "v02.t1"])
+def test_malformed_revision_keys_are_refused(key: str) -> None:
+    assert isinstance(parse_attempt(key), Err)
+
+
+def test_rounds_attempts_and_escalation_stay_on_the_revision() -> None:
+    attempt = Attempt(Tier.T1, 1, 1, 2)
+    assert decide(attempt, Verdict.CORRECT, None, False, WIDE).next_attempt == Attempt(Tier.T1, 1, 2, 2)
+    assert decide(attempt, Verdict.RESTART, None, False, WIDE).next_attempt == Attempt(Tier.T1, 2, 1, 2)
+    assert decide(attempt, Verdict.RESTART, Blocker.WORK, False, WIDE).next_attempt == first_attempt(Tier.T2, 2)
+    t3 = decide(Attempt(Tier.T2, 1, 1, 4), Verdict.RESTART, Blocker.WORK, False, WIDE)
+    assert t3.gate is Gate.T3 and t3.next_attempt == first_attempt(Tier.T3, 4)
+    assert attempt.earlier_rounds() == (attempt,)
+    assert Attempt(Tier.T1, 2, 3, 2).earlier_rounds() == tuple(Attempt(Tier.T1, 2, r, 2) for r in (1, 2, 3))
+
+
+def test_the_budget_ignores_the_revision() -> None:
+    limits = TierLimits(1, 1)
+    assert limits.allows(Attempt(Tier.T1, 1, 1, 9)) and not limits.allows(Attempt(Tier.T1, 1, 2, 9))

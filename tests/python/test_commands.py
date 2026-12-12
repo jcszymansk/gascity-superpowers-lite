@@ -9,6 +9,7 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from collections.abc import Callable
 from typing import Any
 
 import pytest
@@ -670,6 +671,13 @@ def without_baseline(card: str) -> str:
     return card.split("\n## Baseline\n", 1)[0] + "\n"
 
 
+def sealed_without_baseline(card: str) -> str:
+    """Drop the Baseline section from a sealed card, keeping the Checklist after it."""
+    head, _, rest = card.partition("\n## Baseline\n")
+    _, _, tail = rest.partition("\n## ")
+    return f"{head}\n## {tail}"
+
+
 def test_cut_card_finish_refuses_a_command_that_fails_at_head_without_a_baseline_line(world: World) -> None:
     prepared(world)
     world.draft().write_text(without_baseline(CARD))
@@ -804,6 +812,97 @@ def test_a_later_card_explained_by_its_baseline_starts_for_the_executor(world: W
     assert "Lite closed this attempt" not in started.stdout
     assert world.meta("s-att-c2")["lite.attempt_started"] == "true"
     assert (world.card_dir(2) / "base" / "result.json").exists()
+
+
+def card_blocked(world: World) -> None:
+    """Run t1 to a card blocker, which opens the card gate before revision 2."""
+    sealed(world)
+    assert world.claim_and_run("s-att-t1", "attempt", "attempt-start", tier="t1").returncode == 0
+    finished = world.run("attempt-finish", "--blocker", "card", "--blocked", "done_when cannot pass")
+    assert finished.returncode == 0, finished.stderr
+    assert verified(world, "t1").returncode == 0
+
+
+def repaired(world: World, repair: Callable[[str], str] = lambda card: card, revision: int = 2) -> None:
+    """Stand in for resume: apply ``repair`` to the sealed card and move the card to ``revision``."""
+    path = world.card_dir() / "card.md"
+    path.write_text(repair(path.read_text()))
+    state = world.state
+    state["beads"][ANCHOR]["metadata"]["lite.revision"] = str(revision)
+    world.save(state)
+
+
+def test_an_attempt_on_a_repaired_card_is_keyed_by_its_revision_after_a_passing_base_check(world: World) -> None:
+    card_blocked(world)
+    repaired(world)
+    started = world.claim_and_run("s-att-v2", "attempt", "attempt-start", tier="t1")
+    assert started.returncode == 0, started.stderr
+    assert started.stdout.startswith("Attempt V2.T1 for st-1.")
+    assert "Lite closed this attempt" not in started.stdout
+    assert (world.card_dir() / "base.v2" / "result.json").exists()
+    assert world.meta("s-att-v2")["lite.revision"] == "2"
+    assert "lite.attempt.v2.t1.started_at" in world.meta(ANCHOR)
+    (world.worktree / "src" / "app.txt").write_text("fixed\n")
+    assert world.run("attempt-finish", "--summary", "v2 change").returncode == 0
+    assert (world.card_dir() / "attempts" / "v2.t1" / "report.md").exists()
+    assert (world.card_dir() / "attempts" / "t1" / "report.md").exists()
+    checked = verified(world, "t1", name="s-ver-v2")
+    assert "Every check passed" in checked.stdout, checked.stdout + checked.stderr
+    assert world.meta("s-ver-v2")["lite.revision"] == "2"
+    approved = world.run("verdict", "approve")
+    assert approved.returncode == 0, approved.stderr
+    assert output(world, "s-ver-v2") == nxt("land")
+    assert world.meta(ANCHOR)["lite.passed_tier"] == "t1"
+
+
+def test_a_repaired_card_failing_at_its_base_opens_the_next_card_gate_without_an_executor(world: World) -> None:
+    card_blocked(world)
+    repaired(world, sealed_without_baseline)
+    started = world.claim_and_run("s-att-v2", "attempt", "attempt-start", tier="t1")
+    assert started.returncode == 0, started.stderr
+    assert "Lite closed this attempt for you" in started.stdout
+    report = (world.card_dir() / "attempts" / "v2.t1" / "report.md").read_text()
+    assert 'blocker = "card"' in report
+    checked = verified(world, "t1", name="s-ver-v2")
+    assert checked.returncode == 0, checked.stderr
+    assert "next: a human card gate before v3.t1" in checked.stdout
+    assert output(world, "s-ver-v2") == nxt("t1", gate="card")
+    assert world.meta(ANCHOR)["lite.blocked_at"] == "v2.t1"
+
+
+def test_only_the_first_attempt_of_a_revision_gets_the_base_check(world: World) -> None:
+    card_blocked(world)
+    repaired(world)
+    state = world.state
+    state["beads"][ANCHOR]["metadata"]["lite.last_rejected"] = "v2.t1"
+    world.save(state)
+    started = world.claim_and_run("s-att-v2t2", "attempt", "attempt-start", tier="t2")
+    assert started.returncode == 0, started.stderr
+    assert started.stdout.startswith("Attempt V2.T2 for st-1.")
+    assert not (world.card_dir() / "base.v2").exists()
+
+
+def test_a_step_keeps_the_revision_it_started_on(world: World) -> None:
+    card_blocked(world)
+    repaired(world)
+    assert world.claim_and_run("s-att-v2", "attempt", "attempt-start", tier="t1").returncode == 0
+    state = world.state
+    state["beads"][ANCHOR]["metadata"]["lite.revision"] = "3"
+    world.save(state)
+    again = world.run("attempt-start")
+    assert again.returncode == 0, again.stderr
+    assert "Attempt V2.T1 for st-1." in again.stdout
+
+
+@pytest.mark.parametrize("bad", ["0", "x", "-1"])
+def test_an_invalid_card_revision_is_refused(world: World, bad: str) -> None:
+    card_blocked(world)
+    repaired(world)
+    state = world.state
+    state["beads"][ANCHOR]["metadata"]["lite.revision"] = bad
+    world.save(state)
+    started = world.claim_and_run("s-att-v2", "attempt", "attempt-start", tier="t1")
+    assert started.returncode == 1 and "no valid card revision" in started.stderr
 
 
 # --- attempts, verify and verdict --------------------------------------------------
@@ -1105,7 +1204,7 @@ def test_a_card_blocker_stops_the_item_at_a_card_gate_and_mails_a_human(world: W
     assert finished.returncode == 0, finished.stderr
     checked = verified(world, "t1")
     assert checked.returncode == 0, checked.stderr
-    assert "next: a human card gate before t1" in checked.stdout
+    assert "next: a human card gate before v2.t1" in checked.stdout
     findings = (world.card_dir() / "attempts" / "t1" / "findings.md").read_text()
     assert "the card cannot be met as written: done_when needs a main class" in findings
     assert output(world, "s-ver-t1") == nxt("t1", gate="card")

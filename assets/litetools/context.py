@@ -166,6 +166,11 @@ class CardRef:
         return self.number == self.total
 
     @property
+    def revision_key(self) -> str:
+        """The anchor key holding the card's current revision; absent means 1."""
+        return f"{self.prefix}revision"
+
+    @property
     def prefix(self) -> str:
         """The prefix of this card's metadata on the anchor.
 
@@ -235,10 +240,13 @@ class CardLayout:
         """Why ``attempt`` was not approved, for the sessions after it."""
         return self.attempt_dir(attempt) / "findings.md"
 
-    @property
-    def base_dir(self) -> Path:
-        """The run of the card's ``done_when`` at its base, before any attempt."""
-        return self.root / "base"
+    def base_dir(self, revision: int = 1) -> Path:
+        """The run of the card's ``done_when`` at its base, before the first attempt on ``revision``."""
+        return self.root / ("base" if revision == 1 else f"base.v{revision}")
+
+    def archived(self, revision: int) -> Path:
+        """Revision ``revision`` of the card, kept when ``resume`` replaced it with a repaired one."""
+        return self.root / f"card.v{revision}.md"
 
 
 @dataclass(frozen=True, slots=True)
@@ -250,6 +258,7 @@ class Layout:
         <root>/drafts/1.md, 2.md ...      the cutter's drafts, in card order
         <root>/cards/<n>/card.md          sealed card n
         <root>/cards/<n>/attempts/<key>/  report, diff, findings, checks
+        <root>/cards/<n>/card.v<k>.md     revision k of card n, replaced by a repair
         <root>/earlier/<stamp>/cards/     the cards of an earlier run of the same bead
 
     Attributes:

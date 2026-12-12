@@ -41,7 +41,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from typing import Iterable
 
@@ -111,7 +111,7 @@ class Action(Enum):
 
 _ESCALATION = {Tier.T1: Action.T2, Tier.T2: Action.T3, Tier.T3: Action.BLOCKED}
 _COUNT = r"(?:[2-9]|[1-9][0-9]+)"
-_KEY = re.compile(rf"(?P<tier>t[123])(?:\.a(?P<number>{_COUNT}))?(?:\.r(?P<round>{_COUNT}))?")
+_KEY = re.compile(rf"(?:v(?P<revision>{_COUNT})\.)?(?P<tier>t[123])(?:\.a(?P<number>{_COUNT}))?(?:\.r(?P<round>{_COUNT}))?")
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,25 +122,34 @@ class Attempt:
         tier: The executor tier.
         number: Which attempt at the tier, from 1; each starts from the card's base.
         round: Which round of the attempt, from 1; each later round continues the previous one.
+        revision: Which revision of the card, from 1; ``resume`` makes a new one
+            after a human repairs the card, and each revision climbs the ladder anew.
     """
 
     tier: Tier
     number: int
     round: int
+    revision: int = 1
 
     @property
     def key(self) -> str:
-        """The attempt's name in metadata and artifact paths: ``t1``, ``t1.r2``, ``t1.a2.r3``.
+        """The attempt's name in metadata and artifact paths: ``t1``, ``t1.r2``, ``t1.a2.r3``, ``v2.t1``.
 
-        Parts equal to 1 are left out, so a tier's first session is plainly ``t1``.
+        Parts equal to 1 are left out, so a tier's first session on a card
+        never repaired is plainly ``t1``.
         """
+        revision = f"v{self.revision}." if self.revision > 1 else ""
         number = f".a{self.number}" if self.number > 1 else ""
         rounds = f".r{self.round}" if self.round > 1 else ""
-        return f"{self.tier.value}{number}{rounds}"
+        return f"{revision}{self.tier.value}{number}{rounds}"
+
+    def at_revision(self, revision: int) -> "Attempt":
+        """Return this attempt on another revision of its card."""
+        return replace(self, revision=revision)
 
     def earlier_rounds(self) -> tuple["Attempt", ...]:
         """Return this attempt's rounds up to and including this one, first round first."""
-        return tuple(Attempt(self.tier, self.number, r) for r in range(1, self.round + 1))
+        return tuple(replace(self, round=r) for r in range(1, self.round + 1))
 
 
 @dataclass(frozen=True, slots=True)
@@ -167,17 +176,24 @@ def highest(tiers: Iterable[Tier]) -> Result[Tier, str]:
     return Ok(ranked[-1]) if ranked else Err("no tiers to rank")
 
 
-def first_attempt(tier: Tier) -> Attempt:
-    """Return the first round of the first attempt at ``tier``."""
-    return Attempt(tier, 1, 1)
+def first_attempt(tier: Tier, revision: int = 1) -> Attempt:
+    """Return the first round of the first attempt at ``tier`` on revision ``revision`` of the card."""
+    return Attempt(tier, 1, 1, revision)
 
 
 def parse_attempt(key: str) -> Result[Attempt, str]:
-    """Parse an attempt key such as ``t1``, ``t1.r2`` or ``t2.a2.r3``."""
+    """Parse an attempt key such as ``t1``, ``t1.r2``, ``t2.a2.r3`` or ``v2.t1``."""
     match = _KEY.fullmatch(key)
     if match is None:
         return Err(f"{key!r} is not an attempt key")
-    return Ok(Attempt(Tier(match.group("tier")), int(match.group("number") or 1), int(match.group("round") or 1)))
+    return Ok(
+        Attempt(
+            Tier(match.group("tier")),
+            int(match.group("number") or 1),
+            int(match.group("round") or 1),
+            int(match.group("revision") or 1),
+        )
+    )
 
 
 def _count(raw: str, name: str) -> Result[int, str]:
@@ -191,8 +207,10 @@ def _count(raw: str, name: str) -> Result[int, str]:
 def attempt_of(tier_value: str, number_value: str, round_value: str) -> Result[Attempt, str]:
     """Build an attempt from a step's ``lite.tier``, ``lite.attempt_number`` and ``lite.round``.
 
-    An empty number or round means 1. Whether the attempt fits the item's
-    budget is checked where the budget is known.
+    An empty number or round means 1. The attempt is on the card's first
+    revision; the card's current revision is known from the work bead (see
+    ``Attempt.at_revision``). Whether the attempt fits the item's budget is
+    checked where the budget is known.
     """
     tier = next((t for t in Tier if t.value == tier_value), None)
     if tier is None:
@@ -248,11 +266,12 @@ def _blocked() -> Decision:
     return Decision(Action.BLOCKED, None, Gate.NO, "fail", json.dumps({"next": []}))
 
 
-def _escalate(tier: Tier) -> Decision:
-    action = _ESCALATION[tier]
+def _escalate(attempt: Attempt) -> Decision:
+    action = _ESCALATION[attempt.tier]
     if action is Action.BLOCKED:
         return _blocked()
-    return _next(action, first_attempt(Tier(action.value)), Gate.T3 if action is Action.T3 else Gate.NO)
+    following = first_attempt(Tier(action.value), attempt.revision)
+    return _next(action, following, Gate.T3 if action is Action.T3 else Gate.NO)
 
 
 def past_gate(attempt: Attempt) -> Decision:
@@ -279,12 +298,12 @@ def decide(
     if verdict is Verdict.APPROVE:
         return _next(Action.LAND, None) if last_card else _next(Action.T1, first_attempt(Tier.T1))
     if blocker is Blocker.CARD:
-        return _next(Action.T1, first_attempt(Tier.T1), Gate.CARD)
+        return _next(Action.T1, first_attempt(Tier.T1, attempt.revision + 1), Gate.CARD)
     if blocker is Blocker.WORK:
-        return _escalate(attempt.tier)
+        return _escalate(attempt)
     action = Action(attempt.tier.value)
     if verdict is Verdict.CORRECT and attempt.round < limits.rounds:
-        return _next(action, Attempt(attempt.tier, attempt.number, attempt.round + 1))
+        return _next(action, replace(attempt, round=attempt.round + 1))
     if attempt.number < limits.attempts:
-        return _next(action, Attempt(attempt.tier, attempt.number + 1, 1))
-    return _escalate(attempt.tier)
+        return _next(action, replace(attempt, number=attempt.number + 1, round=1))
+    return _escalate(attempt)

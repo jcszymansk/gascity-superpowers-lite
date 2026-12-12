@@ -219,12 +219,14 @@ class CardScope:
         base: The commit the card's work starts from: the item's base for the
             first card, the previous card's approved attempt for the others.
         card: The sealed card.
+        revision: The card's revision the step works on, from 1.
     """
 
     ref: CardRef
     files: CardLayout
     base: str
     card: cards.Card
+    revision: int = 1
 
 
 def _card_base_key(number: int) -> str:
@@ -232,11 +234,11 @@ def _card_base_key(number: int) -> str:
 
 
 def _card_scope(ctx: Ctx, item: Item) -> Result[CardScope, str]:
-    """Resolve the claimed step's card and pin it on the step.
+    """Resolve the claimed step's card and its revision, and pin both on the step.
 
     Pinning keeps the step on its card when it runs again after the anchor
     moved on to the next card, as a verify step does when its close fails
-    after its decision was recorded.
+    after its decision was recorded, and on the revision it started with.
     """
     ref = card_ref(item.anchor, item.step)
     if isinstance(ref, Err):
@@ -248,12 +250,20 @@ def _card_scope(ctx: Ctx, item: Item) -> Result[CardScope, str]:
     card = _sealed_card(files.card, item.anchor.bead_id)
     if isinstance(card, Err):
         return card
+    raw_revision = item.step.meta("lite.revision") or item.anchor.meta(ref.value.revision_key) or "1"
+    if not raw_revision.isdigit() or int(raw_revision) < 1:
+        return Err(f"no valid card revision for step {item.step.bead_id} (got {raw_revision!r})")
+    revision = int(raw_revision)
+    pins: dict[str, str] = {}
     if not ref.value.legacy and item.step.meta("lite.card") != str(ref.value.number):
-        pinned = ctx.gc.set_metadata(item.step.bead_id, {"lite.card": str(ref.value.number)})
-        if isinstance(pinned, Err):
-            return pinned
-    log.info("step %s works on %s of %s", item.step.bead_id, ref.value.label, item.anchor.bead_id)
-    return Ok(CardScope(ref.value, files, base, card.value))
+        pins["lite.card"] = str(ref.value.number)
+    if item.step.meta("lite.revision") != raw_revision:
+        pins["lite.revision"] = raw_revision
+    pinned = ctx.gc.set_metadata(item.step.bead_id, pins)
+    if isinstance(pinned, Err):
+        return pinned
+    log.info("step %s works on %s of %s, revision %d", item.step.bead_id, ref.value.label, item.anchor.bead_id, revision)
+    return Ok(CardScope(ref.value, files, base, card.value, revision))
 
 
 def _sealed_card(path: Path, anchor_id: str) -> Result[cards.Card, str]:
@@ -772,7 +782,7 @@ def cut_card_finish(ctx: Ctx, blocked: str | None) -> Outcome:
     head = gitops.rev(workdir.value, "HEAD")
     if isinstance(head, Err):
         return head
-    base_state = donewhen.State(layout.card(CardRef(1, len(parsed), False)).base_dir)
+    base_state = donewhen.State(layout.card(CardRef(1, len(parsed), False)).base_dir())
     base_spec = donewhen.Spec(head.value, parsed[0].done_when, workdir.value, DONE_WHEN_TIMEOUT_SECONDS)
     # The base run leaves build output in the worktree, which the quote check
     # would take for the cutter's writes. A run in progress is waited for, and
@@ -859,7 +869,7 @@ def _start_commit(layout: CardLayout, attempt: Attempt, previous: Attempt | None
     """Return the commit a round starts from: the previous round's for a later round, else the card's base."""
     if attempt.round == 1:
         return Ok(base)
-    expected = Attempt(attempt.tier, attempt.number, attempt.round - 1)
+    expected = Attempt(attempt.tier, attempt.number, attempt.round - 1, attempt.revision)
     if previous != expected:
         return Err(f"round {attempt.key} needs {expected.key} not approved before it, got {previous.key if previous else 'none'}")
     text = _read(layout.report(previous))
@@ -892,6 +902,7 @@ def attempt_start(ctx: Ctx) -> Outcome:
     scope = _card_scope(ctx, item)
     if isinstance(scope, Err):
         return scope
+    attempt = attempt.at_revision(scope.value.revision)
     ref, files = scope.value.ref, scope.value.files
     limits = _tier_limits(item, attempt.tier)
     if isinstance(limits, Err):
@@ -940,12 +951,13 @@ def attempt_start(ctx: Ctx) -> Outcome:
     reset = gitops.reset_to(workdir.value, start.value)
     if isinstance(reset, Err):
         return reset
-    if ref.number > 1 and attempt == first_attempt(Tier.T1) and item.anchor.meta(BASE_CHECKED) == "true":
-        based = _base_check(ctx, workdir.value, start.value, scope.value.card, donewhen.State(files.base_dir))
+    if _needs_base_check(item, ref, attempt):
+        base_state = donewhen.State(files.base_dir(attempt.revision))
+        based = _base_check(ctx, workdir.value, start.value, scope.value.card, base_state)
         if isinstance(based, Err):
             return based
         if based.value is None:
-            return Ok(Done(_base_running_text(donewhen.State(files.base_dir), "attempt-start")))
+            return Ok(Done(_base_running_text(base_state, "attempt-start")))
         if not based.value.passed:
             return _card_fails_at_base(ctx, item, scope.value, attempt, start.value, based.value)
     marked = ctx.gc.set_metadata(item.step.bead_id, {"lite.attempt_started": "true"})
@@ -967,6 +979,17 @@ def attempt_start(ctx: Ctx) -> Outcome:
         lines += _earlier_attempt_lines(files, previous.value)
     lines += _attempt_finish_lines()
     return Ok(Done("\n".join(lines)))
+
+
+def _needs_base_check(item: Item, ref: CardRef, attempt: Attempt) -> bool:
+    """True when ``attempt`` is the first on a card whose base ``cut-card-finish`` could not check.
+
+    That is a later card cut knowing the Baseline, whose base exists only once
+    the cards before it passed, and every repaired revision of any card.
+    """
+    if attempt != first_attempt(Tier.T1, attempt.revision):
+        return False
+    return attempt.revision > 1 or (ref.number > 1 and item.anchor.meta(BASE_CHECKED) == "true")
 
 
 def _card_fails_at_base(
@@ -1120,6 +1143,7 @@ def attempt_finish(ctx: Ctx, summary: str | None, blocked: str | None, blocker: 
     scope = _card_scope(ctx, item)
     if isinstance(scope, Err):
         return scope
+    attempt = attempt.at_revision(scope.value.revision)
     status = reports.Status.DONE if summary is not None else reports.Status.BLOCKED
     commit = ""
     if status is reports.Status.DONE:
@@ -1519,6 +1543,7 @@ def _verify(ctx: Ctx, item: Item) -> Outcome:
     scope = _card_scope(ctx, item)
     if isinstance(scope, Err):
         return scope
+    attempt = attempt.at_revision(scope.value.revision)
     layout = scope.value.files
     records = _attempt_records(scope.value.ref, attempt)
     reviewer = _session_records(ctx, item.anchor, records, Role.REVIEWER)
@@ -1623,7 +1648,7 @@ def _repeated_checks(anchor: Bead, ref: CardRef, attempt: Attempt, failed: list[
     """
     if attempt.round == 1:
         return []
-    previous = Attempt(attempt.tier, attempt.number, attempt.round - 1)
+    previous = Attempt(attempt.tier, attempt.number, attempt.round - 1, attempt.revision)
     before = set(anchor.meta(f"{_attempt_records(ref, previous)}.failed_checks").split(","))
     return [name for name in failed if name in before]
 
@@ -1690,6 +1715,7 @@ def verdict(ctx: Ctx, choice: Verdict, reason: str | None) -> Outcome:
     scope = _card_scope(ctx, item)
     if isinstance(scope, Err):
         return scope
+    attempt = attempt.at_revision(scope.value.revision)
     layout = scope.value.files
     text = (reason or "approved").strip()
     review = _write(layout.attempt_dir(attempt) / "review.md", f"# {choice.value}\n\n{text}\n")

@@ -73,3 +73,12 @@ def test_load_env_leaves_the_slot_empty_when_gc_sets_none() -> None:
 def test_load_env_keeps_only_the_budget_settings_the_city_sets() -> None:
     env = load_env({**AGENT_ENV, "LITE_T1_ROUNDS": "3", "LITE_T3_ATTEMPTS": "", "LITE_VERIFY_WAIT_SECONDS": "5"})
     assert isinstance(env, Ok) and env.value.budget_env == {"LITE_T1_ROUNDS": "3", "LITE_T3_ATTEMPTS": ""}
+
+
+def test_each_card_revision_has_its_own_base_run_archive_and_revision_key() -> None:
+    card = Layout(Path("/a/st-1")).card(CardRef(2, 3, False))
+    assert card.base_dir() == Path("/a/st-1/cards/2/base")
+    assert card.base_dir(2) == Path("/a/st-1/cards/2/base.v2")
+    assert card.archived(1) == Path("/a/st-1/cards/2/card.v1.md")
+    assert CardRef(2, 3, False).revision_key == "lite.card.2.revision"
+    assert CardRef(1, 1, False).revision_key == "lite.revision"
