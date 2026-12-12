@@ -1221,6 +1221,7 @@ def test_a_card_blocker_stops_the_item_at_a_card_gate_and_mails_a_human(world: W
     assert "Why: done_when needs a main class the card forbids" in body
     assert 'gc superpowers-lite resume --rig st st-1 --reason "<what was wrong with the card>"' in body
     assert "gc superpowers-lite abandon --rig st st-1" in body
+    assert 'gc superpowers-lite resume --rig st st-1 --escalate --reason "<why>"' in body
 
 
 def test_attempt_finish_needs_a_blocker_kind_with_blocked_and_only_then(world: World) -> None:
@@ -1332,6 +1333,7 @@ def test_review_rejection_at_t2_asks_a_human_for_t3(world: World) -> None:
     assert len(mail) == 1 and mail[0]["to"] == "human"
     assert "gc superpowers-lite approve --rig st st-1" in mail[0]["body"]
     assert "gc superpowers-lite abandon --rig st st-1" in mail[0]["body"]
+    assert 'gc superpowers-lite resume --rig st st-1 --reason "<what was wrong with the card>"' in mail[0]["body"]
     assert "wrong casing" in (world.card_dir() / "attempts" / "t2" / "findings.md").read_text()
     anchor = world.meta(ANCHOR)
     assert (anchor["lite.gate"], anchor["lite.gate_card"], anchor["lite.blocked_at"]) == ("t3", "1", "t2")
@@ -1557,6 +1559,186 @@ def test_approval_refuses_a_step_without_its_attempt(world: World) -> None:
     result = world.run("approval")
     assert result.returncode == 1 and "lite.tier" in result.stderr
     assert world.bead("s-appr")["status"] != "closed"
+
+
+def fix_goal(card: str) -> str:
+    return card.replace("## Goal\n", "## Goal\n\nRepaired by a human. ", 1)
+
+
+def gated(world: World) -> None:
+    """A t1 card blocker, its gate open and the blocked text kept as revision 1."""
+    card_blocked(world)
+    _open_gate(world)
+
+
+def resumed(world: World, *args: str) -> subprocess.CompletedProcess[str]:
+    return world.run("resume", "--rig", "st", *args, ANCHOR, env={**HUMAN_SHELL, "USER": "owner"})
+
+
+def test_the_gate_keeps_the_text_that_blocked(world: World) -> None:
+    gated(world)
+    assert (world.card_dir() / "card.v1.md").read_text() == (world.card_dir() / "card.md").read_text()
+
+
+def test_a_kept_blocked_text_is_never_overwritten(world: World) -> None:
+    sealed(world)
+    (world.card_dir() / "card.v1.md").write_text("the text that blocked first\n")
+    assert world.claim_and_run("s-att-t1", "attempt", "attempt-start", tier="t1").returncode == 0
+    assert world.run("attempt-finish", "--blocker", "card", "--blocked", "no").returncode == 0
+    assert verified(world, "t1").returncode == 0
+    assert (world.card_dir() / "card.v1.md").read_text() == "the text that blocked first\n"
+
+
+def test_resume_after_a_repair_moves_the_card_to_its_next_revision_and_closes_the_gate(world: World) -> None:
+    gated(world)
+    repaired(world, fix_goal, revision=1)
+    result = resumed(world, "--reason", "done_when grepped the wrong file")
+    assert result.returncode == 0, result.stderr
+    assert "next: t1" in result.stdout
+    assert world.bead("g-1")["status"] == "closed" and world.meta("g-1")["gc.outcome"] == "pass"
+    anchor = world.meta(ANCHOR)
+    assert anchor["lite.revision"] == "2" and anchor["lite.resume_tier"] == "t1"
+    assert anchor["lite.revision.2.reason"] == "done_when grepped the wrong file"
+    assert anchor["lite.revision.2.blocked_reason"] == "done_when cannot pass"
+    assert anchor["lite.revision.2.blocked_at"] == "t1"
+    assert anchor["lite.revision.2.resumed_by"] == "owner" and anchor["lite.revision.2.resumed_at"]
+    assert not {"lite.gate", "lite.gate_card", "lite.blocked_at", "lite.blocked_reason"} & set(anchor)
+    _approval_step(world, "card", tier="t1")
+    approved = world.run("approval")
+    assert approved.returncode == 0, approved.stderr
+    assert output(world, "s-appr") == nxt("t1") and "lite.resume_tier" not in world.meta(ANCHOR)
+    started = world.claim_and_run("s-att-v2", "attempt", "attempt-start", tier="t1")
+    assert started.returncode == 0, started.stderr
+    assert started.stdout.startswith("Attempt V2.T1 for st-1.")
+
+
+def test_resume_refuses_an_unchanged_card(world: World) -> None:
+    gated(world)
+    result = resumed(world, "--reason", "looks fine")
+    assert result.returncode == 1 and "unchanged since it blocked" in result.stderr and "--escalate" in result.stderr
+    assert world.bead("g-1")["status"] == "open"
+    assert "lite.revision" not in world.meta(ANCHOR) and "lite.resume_tier" not in world.meta(ANCHOR)
+
+
+def test_resume_escalate_gives_the_unchanged_card_to_the_next_tier(world: World) -> None:
+    gated(world)
+    result = resumed(world, "--escalate", "--reason", "t1 misjudged the card")
+    assert result.returncode == 0, result.stderr
+    anchor = world.meta(ANCHOR)
+    assert anchor["lite.resume_tier"] == "t2" and "lite.revision" not in anchor
+    assert anchor["lite.escalation.t1.to"] == "t2"
+    assert anchor["lite.escalation.t1.reason"] == "t1 misjudged the card"
+    assert anchor["lite.escalation.t1.blocked_reason"] == "done_when cannot pass"
+    assert world.meta("g-1")["gc.outcome"] == "pass"
+    _approval_step(world, "card", tier="t1")
+    assert world.run("approval").returncode == 0
+    assert output(world, "s-appr") == nxt("t2")
+
+
+def test_resume_escalate_refuses_a_changed_card(world: World) -> None:
+    gated(world)
+    repaired(world, fix_goal, revision=1)
+    result = resumed(world, "--escalate", "--reason", "both")
+    assert result.returncode == 1 and "drop --escalate" in result.stderr
+    assert world.bead("g-1")["status"] == "open"
+
+
+def test_resume_escalate_refuses_a_card_stopped_at_t3(world: World) -> None:
+    gated(world)
+    state = world.state
+    state["beads"][ANCHOR]["metadata"]["lite.blocked_at"] = "t3.a2"
+    world.save(state)
+    result = resumed(world, "--escalate", "--reason", "try harder")
+    assert result.returncode == 1 and "no tier lies above t3" in result.stderr
+    assert world.bead("g-1")["status"] == "open"
+
+
+def test_resume_at_a_t3_gate_runs_the_repaired_card_from_t1(world: World) -> None:
+    gated(world)
+    state = world.state
+    state["beads"][ANCHOR]["metadata"].update({"lite.gate": "t3", "lite.blocked_at": "t2"})
+    world.save(state)
+    repaired(world, fix_goal, revision=1)
+    result = resumed(world, "--reason", "the card named the wrong class")
+    assert result.returncode == 0, result.stderr
+    assert world.meta(ANCHOR)["lite.resume_tier"] == "t1" and world.meta(ANCHOR)["lite.revision"] == "2"
+    _approval_step(world, "t3", tier="t3")
+    assert world.run("approval").returncode == 0
+    assert output(world, "s-appr") == nxt("t1")
+
+
+def test_resume_escalate_at_a_t3_gate_gives_the_card_to_t3(world: World) -> None:
+    gated(world)
+    state = world.state
+    state["beads"][ANCHOR]["metadata"].update({"lite.gate": "t3", "lite.blocked_at": "t2.a2"})
+    world.save(state)
+    result = resumed(world, "--escalate", "--reason", "the card is sound")
+    assert result.returncode == 0, result.stderr
+    assert world.meta(ANCHOR)["lite.escalation.t2.a2.to"] == "t3"
+
+
+@pytest.mark.parametrize(
+    ("repair", "message"),
+    [
+        (lambda card: card.split("\n## Checklist\n", 1)[0] + "\n", "no '## Checklist' section"),
+        (lambda card: card.replace("st-1", "st-9"), "not st-1"),
+    ],
+)
+def test_resume_refuses_a_repair_that_is_not_a_sealed_card_for_the_bead(
+    world: World, repair: Callable[[str], str], message: str
+) -> None:
+    gated(world)
+    repaired(world, repair, revision=1)
+    result = resumed(world, "--reason", "bad repair")
+    assert result.returncode == 1 and message in result.stderr, result.stderr
+    assert world.bead("g-1")["status"] == "open" and "lite.resume_tier" not in world.meta(ANCHOR)
+
+
+def test_resume_refuses_without_the_kept_blocked_text(world: World) -> None:
+    gated(world)
+    (world.card_dir() / "card.v1.md").unlink()
+    result = resumed(world, "--reason", "repaired")
+    assert result.returncode == 1 and "the text that blocked is missing" in result.stderr
+
+
+def test_resume_refuses_a_blank_reason(world: World) -> None:
+    gated(world)
+    result = resumed(world, "--reason", "   ")
+    assert result.returncode == 1 and "--reason is required" in result.stderr
+    assert world.bead("g-1")["status"] == "open"
+
+
+def test_resume_needs_a_reason_on_the_command_line(world: World) -> None:
+    gated(world)
+    result = world.run("resume", ANCHOR)
+    assert result.returncode != 0 and "--reason" in result.stderr
+
+
+def test_resume_run_again_after_recording_only_closes_the_gate(world: World) -> None:
+    gated(world)
+    state = world.state
+    state["beads"][ANCHOR]["metadata"].update({"lite.resume_tier": "t1", "lite.revision": "2"})
+    world.save(state)
+    result = resumed(world, "--reason", "again")
+    assert result.returncode == 0, result.stderr
+    assert world.meta("g-1")["gc.outcome"] == "pass" and world.meta(ANCHOR)["lite.revision"] == "2"
+    assert "lite.revision.3.reason" not in world.meta(ANCHOR)
+
+
+def test_approval_refuses_a_card_gate_closed_without_resume(world: World) -> None:
+    _approval_step(world, "card", tier="t1")
+    result = world.run("approval")
+    assert result.returncode == 1 and "closed without `gc superpowers-lite resume`" in result.stderr
+    assert world.bead("s-appr")["status"] != "closed"
+
+
+def test_approval_refuses_an_invalid_resume_tier(world: World) -> None:
+    state = world.state
+    state["beads"][ANCHOR]["metadata"]["lite.resume_tier"] = "t9"
+    world.save(state)
+    _approval_step(world, "card", tier="t1")
+    result = world.run("approval")
+    assert result.returncode == 1 and "lite.resume_tier='t9'" in result.stderr
 
 
 def test_land_and_close_anchor(world: World) -> None:

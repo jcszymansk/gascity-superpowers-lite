@@ -23,7 +23,7 @@ from litetools.result import Err
 
 log = logging.getLogger("litetools")
 
-HUMAN_COMMANDS = ("approve", "abandon")
+HUMAN_COMMANDS = ("approve", "abandon", "resume")
 """Commands a human runs from any shell: they need no agent environment."""
 
 
@@ -57,6 +57,11 @@ def _parser() -> argparse.ArgumentParser:
     give_up.add_argument("--rig", help="the rig that holds the work bead (default: $GC_RIG, else the current directory's)")
     give_up.add_argument("--reason", help="why the item is given up, recorded on the work bead")
     give_up.add_argument("anchor", help="the work bead to give up at its open gate")
+    resume = sub.add_parser("resume")
+    resume.add_argument("--rig", help="the rig that holds the work bead (default: $GC_RIG, else the current directory's)")
+    resume.add_argument("--reason", required=True, help="what was wrong with the card, or why a stronger tier should try it")
+    resume.add_argument("--escalate", action="store_true", help="keep the card unchanged and give it to the next tier")
+    resume.add_argument("anchor", help="the work bead whose card was repaired")
     return parser
 
 
@@ -119,6 +124,10 @@ def main(argv: Sequence[str], environ: Mapping[str, str]) -> int:
         human_gc = Gc(binary, dict(environ), rig)
         if args.command == "approve":
             return _report(args.command, commands.approve(human_gc, args.anchor), None)
+        if args.command == "resume":
+            who = environ.get("USER", "").strip() or environ.get("GC_SESSION_ID", "").strip() or "unknown"
+            resumed = commands.resume(human_gc, args.anchor, args.reason, args.escalate, who)
+            return _report(args.command, resumed, None)
         return _report(args.command, commands.abandon(human_gc, args.anchor, args.reason), None)
     env = load_env(environ)
     if isinstance(env, Err):

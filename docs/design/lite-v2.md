@@ -727,8 +727,10 @@ It then records the repair on the anchor and closes the gate. Nothing runs `done
 resumed card, the first card included, so a repair that still fails at the base blocks again
 without an executor session and opens a new card gate.
 
-**Revisions.** A sealed card is revision 1. Each `resume` archives the blocked text as
-`cards/<n>/card.v<k>.md` and bumps `lite.card.<n>.revision` (single-card items:
+**Revisions.** A sealed card is revision 1. The blocked text is kept as
+`cards/<n>/card.v<k>.md` when the gate opens (the human edits `card.md` in place, so by the time
+`resume` runs the blocked text exists only in that copy), and each `resume` without `--escalate`
+compares against it and bumps `lite.card.<n>.revision` (single-card items:
 `lite.revision`). Attempt keys gain a revision part, left out while it is 1, as the other parts
 are: `v2.t1`, `v2.t1.r2`. Artifacts go to `attempts/v2.t1/`, so earlier attempts stay where
 calibration reads them. Each revision gets the full budget again from T1.
@@ -770,6 +772,12 @@ interrupted `abandon` can be run again.
   would cost more than it saves. Reconsider when card repairs are common enough to count.
 - **Resume straight at the tier that blocked.** A card defect says nothing about the model. T1
   did both items' work correctly.
+
+**As built** (steps 1 to 4, 2026-12-12): `resume` hands its choice to the approval step through
+`lite.resume_tier`, which the approval reads and removes; without it, an approval after a card
+gate refuses, and after a T3 gate it bonds the guarded T3 attempt as `approve` does. `--escalate`
+records under `<prefix>escalation.<attempt key>.` and keeps the revision. A `resume` cut short
+after recording only closes the gate when run again.
 
 #### Building it
 

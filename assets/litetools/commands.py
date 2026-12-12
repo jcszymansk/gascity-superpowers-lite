@@ -27,6 +27,7 @@ from litetools.context import (
     Env,
     Item,
     Layout,
+    card_at,
     card_ref,
     claimed_bead_id,
     forget_claim,
@@ -45,7 +46,9 @@ from litetools.ladder import (
     Tier,
     TierLimits,
     Verdict,
+    attempt_of,
     decide,
+    escalated,
     first_attempt,
     highest,
     parse_attempt,
@@ -68,6 +71,9 @@ verify opens it and removed when the gate is passed or the item abandoned."""
 GATE_RECORDS = (GATE, "lite.gate_card", "lite.blocked_at")
 """What the anchor records about the open gate: its kind, the card it stopped
 and the attempt that stopped it."""
+RESUME_TIER = "lite.resume_tier"
+"""The tier ``resume`` chose for the attempt after the gate, read by the
+approval step and removed by it."""
 LITE_BUILD = "superpowers-lite-build"
 _DRAFT_NAME = re.compile(r"(?P<number>[1-9][0-9]*)\.md")
 
@@ -251,9 +257,9 @@ def _card_scope(ctx: Ctx, item: Item) -> Result[CardScope, str]:
     if isinstance(card, Err):
         return card
     raw_revision = item.step.meta("lite.revision") or item.anchor.meta(ref.value.revision_key) or "1"
-    if not raw_revision.isdigit() or int(raw_revision) < 1:
-        return Err(f"no valid card revision for step {item.step.bead_id} (got {raw_revision!r})")
-    revision = int(raw_revision)
+    revision = _revision(raw_revision)
+    if isinstance(revision, Err):
+        return Err(f"step {item.step.bead_id} has {revision.error}")
     pins: dict[str, str] = {}
     if not ref.value.legacy and item.step.meta("lite.card") != str(ref.value.number):
         pins["lite.card"] = str(ref.value.number)
@@ -262,8 +268,14 @@ def _card_scope(ctx: Ctx, item: Item) -> Result[CardScope, str]:
     pinned = ctx.gc.set_metadata(item.step.bead_id, pins)
     if isinstance(pinned, Err):
         return pinned
-    log.info("step %s works on %s of %s, revision %d", item.step.bead_id, ref.value.label, item.anchor.bead_id, revision)
-    return Ok(CardScope(ref.value, files, base, card.value, revision))
+    log.info("step %s works on %s of %s, revision %d", item.step.bead_id, ref.value.label, item.anchor.bead_id, revision.value)
+    return Ok(CardScope(ref.value, files, base, card.value, revision.value))
+
+
+def _revision(raw: str) -> Result[int, str]:
+    if not raw.isascii() or not raw.isdigit() or int(raw) < 1:
+        return Err(f"no valid card revision (got {raw!r})")
+    return Ok(int(raw))
 
 
 def _sealed_card(path: Path, anchor_id: str) -> Result[cards.Card, str]:
@@ -1202,6 +1214,22 @@ def _approved_commit(files: CardLayout, attempt: Attempt) -> Result[str, str]:
     return Ok(report.value.commit)
 
 
+def _keep_blocked_revision(files: CardLayout, revision: int) -> Result[None, str]:
+    """Copy the card as it stood when its gate opened, which ``resume`` compares the repair against.
+
+    A copy already there is kept: a verify run again after the human started
+    editing the card must not overwrite the text that blocked.
+    """
+    archive = files.archived(revision)
+    if archive.exists():
+        return Ok(None)
+    text = _read(files.card)
+    if isinstance(text, Err):
+        return text
+    log.info("keeping revision %d of the card as %s", revision, archive)
+    return _write(archive, text.value)
+
+
 def _decision_metadata(
     item: Item, scope: CardScope, attempt: Attempt, verdict: Verdict, decision: Decision, why: str, blocked_why: str
 ) -> Result[dict[str, str], str]:
@@ -1255,6 +1283,10 @@ def _record_decision(
     values = _decision_metadata(item, scope, attempt, verdict, decision, why, blocked_why)
     if isinstance(values, Err):
         return values
+    if decision.gate is not Gate.NO:
+        kept = _keep_blocked_revision(scope.files, attempt.revision)
+        if isinstance(kept, Err):
+            return kept
     recorded = ctx.gc.set_metadata(item.anchor.bead_id, values.value)
     if isinstance(recorded, Err):
         return recorded
@@ -1267,6 +1299,8 @@ def _record_decision(
             f"{anchor_id} ({item.anchor.title}) failed at t1 and t2{which}: {why}\n"
             f"Findings: {scope.files.findings(attempt)}\n"
             f"Approve a t3 attempt with: gc superpowers-lite approve --rig {rig} {anchor_id}\n"
+            f"If the card is at fault, repair {scope.files.card} and run:\n"
+            f'  gc superpowers-lite resume --rig {rig} {anchor_id} --reason "<what was wrong with the card>"\n'
             f"Or give the item up with: gc superpowers-lite abandon --rig {rig} {anchor_id}\n"
             f"{_abandon_note()}\n"
             "Leave it to keep the item waiting.",
@@ -1283,6 +1317,8 @@ def _record_decision(
             f"Every attempt's findings, diff and report: {scope.files.root}\n"
             "Repair the card file, then run:\n"
             f'  gc superpowers-lite resume --rig {rig} {anchor_id} --reason "<what was wrong with the card>"\n'
+            "If the card is sound and the executor misjudged it, give it unchanged to the next tier:\n"
+            f'  gc superpowers-lite resume --rig {rig} {anchor_id} --escalate --reason "<why>"\n'
             "Or give the item up:\n"
             f"  gc superpowers-lite abandon --rig {rig} {anchor_id}\n"
             f"{_abandon_note()}",
@@ -1736,8 +1772,10 @@ def approval(ctx: Ctx) -> Outcome:
     """Close an approval step once its human gate has closed, bonding the attempt behind the gate.
 
     The step carries the gate's kind (``lite.gate``) and the attempt it
-    guards (``lite.tier``, ``lite.attempt_number``, ``lite.round``). Its
-    ``gc.output_json`` makes its ``on_complete`` bond that attempt.
+    guards (``lite.tier``, ``lite.attempt_number``, ``lite.round``). After
+    ``resume`` the attempt is the one it chose (``RESUME_TIER``); after
+    ``approve`` it is the guarded t3 attempt. Its ``gc.output_json`` makes
+    its ``on_complete`` bond that attempt.
     """
     found = _claimed_step(ctx, "approval")
     if isinstance(found, Err):
@@ -1749,17 +1787,31 @@ def approval(ctx: Ctx) -> Outcome:
     attempt = step_attempt(step)
     if isinstance(attempt, Err):
         return attempt
-    if gate.value is not Gate.T3:
-        return Err(f"step {step.bead_id} guards a {gate.value.value} gate, which this pack version cannot pass")
-    decision = past_gate(attempt.value)
-    cleared = ctx.gc.unset_metadata(anchor.bead_id, GATE_RECORDS)
+    following = _attempt_past_gate(anchor, gate.value, attempt.value)
+    if isinstance(following, Err):
+        return following
+    decision = past_gate(following.value)
+    cleared = ctx.gc.unset_metadata(anchor.bead_id, (*GATE_RECORDS, RESUME_TIER))
     if isinstance(cleared, Err):
         return cleared
+    how = "resumed the item" if anchor.meta(RESUME_TIER) else "approved the attempt"
+    tier = following.value.tier.value
     closed = _close_step(
-        ctx, step, "pass", f"a human approved the {attempt.value.key} attempt",
+        ctx, step, "pass", f"a human {how} at its {gate.value.value} gate; next: {tier}",
         {"gc.output_json": decision.output_json},
     )
-    return closed if isinstance(closed, Err) else Ok(Done(f"Approval recorded; next: {attempt.value.key}.", drain=True))
+    return closed if isinstance(closed, Err) else Ok(Done(f"Approval recorded; next: {tier}.", drain=True))
+
+
+def _attempt_past_gate(anchor: Bead, gate: Gate, guarded: Attempt) -> Result[Attempt, str]:
+    """Return the attempt a closed gate leads to: the one ``resume`` chose, else the guarded t3 attempt."""
+    chosen = anchor.meta(RESUME_TIER)
+    if chosen:
+        resumed = attempt_of(chosen, "", "")
+        return Err(f"{anchor.bead_id} has {RESUME_TIER}={chosen!r}, not a tier") if isinstance(resumed, Err) else resumed
+    if gate is Gate.T3:
+        return Ok(guarded)
+    return Err(f"the card gate of {anchor.bead_id} closed without `gc superpowers-lite resume`: nothing says what runs next")
 
 
 @dataclass(frozen=True, slots=True)
@@ -1967,6 +2019,96 @@ def abandon(gc: Gc, anchor_id: str, reason: str | None) -> Outcome:
             "it fails once its implement drain finishes."
         )
     return Ok(Done("\n".join(lines)))
+
+
+def resume(gc: Gc, anchor_id: str, reason: str, escalate: bool, who: str) -> Outcome:
+    """Human command: pass the open gate of the item serving ``anchor_id`` after a card repair.
+
+    Without ``escalate`` the card must differ from the text that blocked, kept
+    as ``card.v<k>.md`` when the gate opened, and parse as a sealed card for
+    the same bead: the card moves to revision k+1 and its next attempt is the
+    first T1 attempt, whose attempt-start checks the repair at the base. With
+    ``escalate`` the card must be unchanged, and the next attempt is the first
+    at the tier above the one that stopped. Either way the choice is recorded
+    for the approval step, the gate records are removed and the gate closes.
+
+    A run cut short after recording its choice closes the gate when run again.
+    """
+    why = reason.strip()
+    if not why:
+        return Err("--reason is required: say what was wrong with the card, or why a stronger tier should try it")
+    gate = _open_gate(gc, anchor_id)
+    if isinstance(gate, Err):
+        return gate
+    anchor = gate.value.anchor
+    if anchor.meta(RESUME_TIER):
+        log.info("resume of %s was recorded already; closing the gate", anchor_id)
+        return _close_resumed(gc, gate.value, anchor.meta(RESUME_TIER))
+    root = anchor.meta("lite.artifact_dir")
+    if not root:
+        return Err(f"{anchor_id} has no lite.artifact_dir; prepare-worktree records it")
+    ref = card_at(anchor, anchor.meta("lite.gate_card"), f"the gate of {anchor_id}")
+    if isinstance(ref, Err):
+        return ref
+    files = Layout(Path(root)).card(ref.value)
+    revision = _revision(anchor.meta(ref.value.revision_key) or "1")
+    if isinstance(revision, Err):
+        return Err(f"{anchor_id} has {revision.error}")
+    stopped = parse_attempt(anchor.meta("lite.blocked_at"))
+    if isinstance(stopped, Err):
+        return Err(f"{anchor_id} records no attempt that stopped at the gate: {stopped.error}")
+    blocked = _read(files.archived(revision.value))
+    if isinstance(blocked, Err):
+        return Err(f"the text that blocked is missing, so the repair cannot be told apart: {blocked.error}")
+    current = _read(files.card)
+    if isinstance(current, Err):
+        return current
+    changed = current.value != blocked.value
+    sealed = _sealed_card(files.card, anchor_id)
+    if isinstance(sealed, Err):
+        return Err(f"{files.card}: {sealed.error}")
+    stamp = {"resumed_at": _now(), "resumed_by": who, "reason": why,
+             "blocked_reason": anchor.meta("lite.blocked_reason"), "blocked_at": stopped.value.key}
+    if escalate:
+        if changed:
+            return Err(
+                f"{files.card} differs from the text that blocked ({files.archived(revision.value)}): "
+                "drop --escalate to run the repaired card from T1, or restore the card to escalate"
+            )
+        following = escalated(stopped.value)
+        if isinstance(following, Err):
+            return Err(f"cannot escalate {anchor_id}: {following.error}; repair the card or abandon the item")
+        tier = following.value.tier
+        record = f"{ref.value.prefix}escalation.{stopped.value.key}."
+        values = {f"{record}{key}": value for key, value in {**stamp, "to": tier.value}.items()}
+    else:
+        if not changed:
+            return Err(
+                f"{files.card} is unchanged since it blocked: repair it first, or pass --escalate "
+                "to give the same card to the next tier"
+            )
+        tier = Tier.T1
+        new = revision.value + 1
+        record = f"{ref.value.prefix}revision.{new}."
+        values = {f"{record}{key}": value for key, value in stamp.items()} | {ref.value.revision_key: str(new)}
+    recorded = gc.set_metadata(anchor_id, values | {RESUME_TIER: tier.value})
+    if isinstance(recorded, Err):
+        return recorded
+    log.info("resume of %s: next tier %s, records %s", anchor_id, tier.value, sorted(values))
+    return _close_resumed(gc, gate.value, tier.value)
+
+
+def _close_resumed(gc: Gc, gate: OpenGate, tier: str) -> Outcome:
+    cleared = gc.unset_metadata(gate.anchor.bead_id, (*GATE_RECORDS, "lite.blocked_reason"))
+    if isinstance(cleared, Err):
+        return cleared
+    passed = gc.set_metadata(gate.gate_id, {"gc.outcome": "pass"})
+    if isinstance(passed, Err):
+        return passed
+    closed = gc.close(gate.gate_id, f"resumed by a human; next: {tier}")
+    if isinstance(closed, Err):
+        return closed
+    return Ok(Done(f"Resumed {gate.anchor.bead_id}: closed gate {gate.gate_id}; next: {tier}."))
 
 
 def land(ctx: Ctx) -> Outcome:

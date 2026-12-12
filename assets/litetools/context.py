@@ -196,16 +196,27 @@ def card_ref(anchor: Bead, step: Bead) -> Result[CardRef, str]:
     anchor's current card, so a step retried after the anchor moved on still
     finds the card it served.
     """
+    return card_at(anchor, step.meta("lite.card"), f"step {step.bead_id}")
+
+
+def card_at(anchor: Bead, pinned: str, holder: str) -> Result[CardRef, str]:
+    """Return the card numbered ``pinned``, else the anchor's current card.
+
+    Args:
+        anchor: The work bead, which records how many cards the item has.
+        pinned: A card number recorded elsewhere, or an empty string.
+        holder: What recorded ``pinned``, named in errors.
+    """
     raw_total = anchor.meta("lite.cards")
     if not raw_total:
         return Ok(CardRef(1, 1, True))
     total = _positive(raw_total)
     if total is None:
         return Err(f"source anchor {anchor.bead_id} has no valid lite.cards (got {raw_total!r})")
-    raw_number = step.meta("lite.card") or anchor.meta("lite.card")
+    raw_number = pinned or anchor.meta("lite.card")
     number = _positive(raw_number)
     if number is None or number > total:
-        return Err(f"no valid card number for step {step.bead_id} (got {raw_number!r} of {total})")
+        return Err(f"no valid card number for {holder} (got {raw_number!r} of {total})")
     return Ok(CardRef(number, total, False))
 
 

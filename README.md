@@ -216,6 +216,26 @@ items after it wait. The mail to `human` names the card file, the executor's rea
 findings; the work bead records the gate (`lite.gate = card`, `lite.gate_card`, `lite.blocked_at`)
 and the reason (`lite.blocked_reason`). `approve` refuses a card gate.
 
+When the gate opens, lite keeps the card's text as `cards/<n>/card.v<k>.md`. Repair the card in
+place (`cards/<n>/card.md`, or `card.md` for an item of one card), then run
+
+```sh
+gc superpowers-lite resume --rig <rig> <bead> --reason "<what was wrong with the card>"
+```
+
+`resume` refuses a card that is unchanged, no longer parses as a sealed card, or names another
+bead. It moves the card to its next revision (`lite.revision`, or `lite.card.<n>.revision`), and
+the item starts again from T1 with the full budget. Attempt keys on revision k carry a `v<k>.`
+prefix (`v2.t1`, `v2.t1.r2`), so earlier attempts keep their artifacts. The first attempt on a
+repaired card reruns the base check: a repair that still cannot pass stops at a new card gate
+without an executor session. The anchor records the repair under `<prefix>revision.<k>.`
+(`reason`, `blocked_reason`, `blocked_at`, `resumed_at`, `resumed_by`).
+
+If the card is sound and the executor misjudged it, `resume --escalate --reason "<why>"` keeps the
+card and gives it to the tier above the one that stopped, recorded under
+`<prefix>escalation.<attempt>.`. `resume` also works at a T3 gate, for a card that only a human
+sees is at fault.
+
 ### Giving up an item
 
 ```sh

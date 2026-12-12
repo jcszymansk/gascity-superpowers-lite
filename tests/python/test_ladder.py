@@ -13,6 +13,7 @@ from litetools.ladder import (
     Verdict,
     attempt_of,
     decide,
+    escalated,
     first_attempt,
     highest,
     parse_attempt,
@@ -263,3 +264,9 @@ def test_rounds_attempts_and_escalation_stay_on_the_revision() -> None:
 def test_the_budget_ignores_the_revision() -> None:
     limits = TierLimits(1, 1)
     assert limits.allows(Attempt(Tier.T1, 1, 1, 9)) and not limits.allows(Attempt(Tier.T1, 1, 2, 9))
+
+
+def test_escalated_moves_to_the_first_attempt_of_the_tier_above_on_the_same_revision() -> None:
+    assert escalated(Attempt(Tier.T1, 2, 3, 4)) == Ok(first_attempt(Tier.T2, 4))
+    assert escalated(first_attempt(Tier.T2)) == Ok(first_attempt(Tier.T3))
+    assert escalated(first_attempt(Tier.T3)) == Err("no tier lies above t3")

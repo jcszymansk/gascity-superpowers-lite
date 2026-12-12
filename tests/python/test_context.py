@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from litetools.context import CardRef, Layout, card_ref, load_env
+from litetools.context import CardRef, Layout, card_at, card_ref, load_env
 from litetools.gc import Bead
 from litetools.result import Err, Ok
 
@@ -82,3 +82,11 @@ def test_each_card_revision_has_its_own_base_run_archive_and_revision_key() -> N
     assert card.archived(1) == Path("/a/st-1/cards/2/card.v1.md")
     assert CardRef(2, 3, False).revision_key == "lite.card.2.revision"
     assert CardRef(1, 1, False).revision_key == "lite.revision"
+
+
+def test_card_at_prefers_the_pinned_number_and_names_its_holder_in_errors() -> None:
+    anchor = bead("st-1", **{"lite.cards": "3", "lite.card": "3"})
+    assert card_at(anchor, "2", "the gate") == Ok(CardRef(2, 3, False))
+    assert card_at(anchor, "", "the gate") == Ok(CardRef(3, 3, False))
+    assert card_at(anchor, "4", "the gate") == Err("no valid card number for the gate (got '4' of 3)")
+    assert card_at(bead("st-1"), "2", "the gate") == Ok(CardRef(1, 1, True))

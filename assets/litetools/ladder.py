@@ -274,6 +274,14 @@ def _escalate(attempt: Attempt) -> Decision:
     return _next(action, following, Gate.T3 if action is Action.T3 else Gate.NO)
 
 
+def escalated(attempt: Attempt) -> Result[Attempt, str]:
+    """Return the first attempt at the tier above ``attempt``'s, on the same revision of the card."""
+    action = _ESCALATION[attempt.tier]
+    if action is Action.BLOCKED:
+        return Err(f"no tier lies above {attempt.tier.value}")
+    return Ok(first_attempt(Tier(action.value), attempt.revision))
+
+
 def past_gate(attempt: Attempt) -> Decision:
     """Return the decision an approval step writes once its gate closed: run ``attempt``."""
     return _next(Action(attempt.tier.value), attempt)
