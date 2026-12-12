@@ -861,26 +861,31 @@ and 2c is phase 2's original goal, which nothing waits on.
   `member_access = "exclusive"`; and a lite step text. The inherited text tells the agent to use
   the Superpowers implementation skill, which no longer applies.
 - **Separate drains only.** Each tier is its own agent on its own slot, so the loop cannot run in
-  one shared session. lite-build lists only `separate` in `allowed_drain_policies` and overrides
-  `implement-same-session` with a step that fails at once and says why. If gc already refuses the
-  policy at sling time (open question 1), the override is dropped.
+  one shared session. lite-build declares its own `[metadata.gc.methodology]` with only
+  `separate` in `allowed_drain_policies`. gc itself never reads that list; build-base's `prepare`
+  step tells its operator to read it through `gc formula show` and to block a build that asks for
+  another policy (`gc.failure_class=methodology_incompatible`) before any stage runs (open
+  question 1). lite drops its `implement-same-session` override, so the inherited superpowers
+  step stays in the graph, compiled out by its condition.
 - **Target and order.** Decompose's convoy carries the build's target, and `prepare-worktree`
   takes the bead's `target`, else the convoy's, so nothing changes. Decompose writes the
   dependency edges; an item whose blocker has not landed fails at `prepare-worktree`, and later
   items are marked `lite.result=skipped`, as in lite-work.
 - **Ladder budget.** lite-build declares the six `lite_t*_attempts` and `lite_t*_rounds` vars as
-  lite-work does. `budget.resolve` reads them from the item root as `gc.var.*`; whether gc copies
-  a build root's vars onto drained item roots is open question 2. Rig `formula_vars` and the city
-  env keep working either way.
+  lite-work does. `budget.resolve` reads them from the item root as `gc.var.*`, and a drain copies
+  its workflow root's runtime vars onto every item root, so a `--var` on the build reaches each
+  item (open question 2).
 - **Per-item summary.** `close-anchor` writes `summary.md` in the item's artifact directory:
   each card's goal and the tier it passed at, the landed commit, the `done_when` commands with
   their results, and the files touched. It records the path as `gc.implementation.summary_path`
   on the work bead. A script writes it, not a model, and lite-work items get it too.
-- **Failure.** A blocked item fails, later chained items are skipped, the implement drain closes
-  failed, and summarize-implementation never starts. Until "Card repair and resume" is built,
-  recovery is the hand procedure from build B: repair, unset the `lite.*` keys, sling lite-work on
-  the same convoy, then close `implement` by hand. That is no worse than the hybrid route. Whether
-  a failed implement drain can be resumed in place is open question 3.
+- **Failure.** Today a blocked item fails, and later chained items fail at `prepare-worktree`.
+  The drain cannot be resumed in place (open question 3), and the build's later stages still
+  run, because `needs` waits for a step to close, not to pass: summarize-implementation, review
+  and finalize would work on a partial branch, and the root closes failed at finalize. So "Card
+  repair and resume" is built before 2a. With it, a blocked item parks at a card gate with its
+  item root open, the drain simply waits, and `implement` fails only when a human runs `abandon`.
+  What `abandon` does to the rest of the build is open question 5.
 - **Removed.** `superpowers-lite-development`, `-development-item`, `-implementation` and
   `superpowers-lite-task-review`, their step files under `assets/workflows/`, and their README
   rows. `superpowers-lite-implementation` drains an approved convoy without planning, which
@@ -942,19 +947,27 @@ Schedule it after 2b's measurements.
 
 ### Open questions
 
-To answer in a throwaway city before building, as phase 1 did:
+Questions 1 to 3 were answered on 2026-12-12 from gc 1.5.1's source (`internal/dispatch/drain.go`,
+`docs/reference/specs/formula-spec-v2.md`) and the gascity and superpowers packs at `390cac1a`,
+then checked by compiling a patched lite-build with `gc formula show` in a throwaway city
+(`GC_HOME` plus `GC_ISOLATED=1`). No controller ran.
 
-1. Does gc refuse `drain_policy=same-session` at sling time when the build's methodology lists
-   only `separate`?
-2. Does a `--var` on the lite-build sling reach drained item roots as `gc.var.*`?
-3. After an item fails, can the failed implement drain be resumed in place, or does recovery need
-   a fresh lite-work sling plus closing `implement` by hand?
-4. Can a step override change the run target inside an expanded formula (`plan-review`), or must
-   lite ship its own expansion?
+| # | Question | Answer |
+|---|---|---|
+| 1 | Does gc refuse `drain_policy=same-session` when the build's methodology lists only `separate`? | gc does not: no gc code reads `allowed_drain_policies`, and the policy only selects a step through its compile-time `condition`. build-base's `prepare` step (`gascity/assets/workflows/build-base/prepare.md`) has its operator read `metadata.gc.methodology` from `gc formula show` and block the build as `methodology_incompatible`. With lite's override, `gc formula show superpowers-lite-build --json` returned `allowed_drain_policies: ["separate"]`. A model enforces it, not gc. |
+| 2 | Does a `--var` on the lite-build sling reach drained item roots as `gc.var.*`? | Yes. `expandDrain` reads the runtime vars of the drain's workflow root, here the build root, and `ensureDrainItemRoot` copies all of them except `convoy_id`, `issue` and `bead_id` onto each item root. It is the code path lite-work uses, which the 2026-11-14 probe confirmed. |
+| 3 | Can a failed implement drain be resumed in place? | No. A closed drain (`gc.drain_state` succeeded or failed) is never processed again, and a reopened one reloads its persisted manifest with the same closed, failed item roots. Separately, a failed `implement` does not stop the stages after it: a graph v2 `needs` waits for a close, and only `abort_scope` scope members skip their siblings. Hence "Card repair and resume" before 2a. |
+| 4 | Can a step override change the run target inside an expanded formula (`plan-review`), or must lite ship its own expansion? | Open; needed for 2b only. |
+| 5 | What should `abandon` do when the item belongs to a lite-build? | Open, for the owner. Either `abandon` also closes the build's open stages as skipped, since a human has just given up on the build's work, or the stages run on the partial branch and the review reports what is missing. Wrapping the later stages in an `abort_scope` scope would mean overriding three inherited steps (summarize-implementation, review, finalize), each a full copy that a superpowers bump can break. |
+
+The patched lite-build compiled `implement` to `gc.drain_formula = superpowers-lite-work-item`
+on `superpowers-lite.operator`, with gc's default `gc.drain_on_item_failure = continue` for a
+separate drain. Every item is dispatched; one whose blocker did not land fails at
+`prepare-worktree`.
 
 ### Building it
 
-1. Answer open questions 1 to 3 in a throwaway city, with agents played by hand.
+1. Build "Card repair and resume", with the owner's answer to open question 5.
 2. Build 2a with its tests, including the summary writer in `close-anchor`.
 3. Run one real lite-build on 2a. gcexp's new `paintbrush` rig is the first candidate.
 4. Answer open question 4, build 2b, and run it on the next real build to take the
