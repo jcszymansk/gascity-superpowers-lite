@@ -1,6 +1,7 @@
 # superpowers-lite v2: tiered delegation
 
-Status: phase 1 closed 2026-11-07, phase 2 not started. Ladder budgets, verdicts and per-tier
+Status: phase 1 closed 2026-11-07, phase 2 designed 2026-12-12 and not built (see "Phase 2:
+lite-build on the tiered loop"). Ladder budgets, verdicts and per-tier
 reviewers proposed 2026-11-14 (see "Ladder budgets, verdicts and reviewers"). Proposed
 2026-11-06 against superpowers-lite at `23a64c6`, superpowers at `390cac1a`, gc 1.5.1.
 
@@ -57,9 +58,9 @@ and a stranger who imports the pack can bind whatever they have.
 |---|---|---|
 | prepare | inherited | same |
 | requirements | brainstorm and spec loops, human approval | same, on `lite-plan` |
-| plan | `writing-plans` | same, with one rule added: every task fits on one card |
+| plan | `writing-plans` | lite's `plan-author`: card-shaped tasks without code (phase 2b) |
 | plan-review | superpowers review loop | same, plus one question: can each task go to a cheap model exactly as written? |
-| decompose | scope-only task beads pointing into the plan | **one card per task**, more when a task needs them (see "Task card") |
+| decompose | scope-only task beads pointing into the plan | same; each item's cards are cut when it starts, from the live worktree |
 | implement, per item | TDD implementer, one reviewer, one fix round | **tiered loop** (see "Per-item loop") |
 | review | code review and gap-analysis fan-out | same, on `lite-review` and `lite-review-cross` |
 | finalize, commit-docs, publish | superpowers and lite | same |
@@ -158,16 +159,16 @@ that builds launch commands with gc's own `ResolveProvider` and `BuildProviderLa
 | Agent | Slot | Replaces | Phase |
 |---|---|---|---|
 | `operator` | `lite-ops` | `gc.run-operator` (worktrees, bead lifecycle, land) | 1 |
-| `card-cutter` | `lite-plan` | `gc.task-decomposer` for lite builds; converts work beads in lite-work | 1 |
+| `card-cutter` | `lite-plan` | cuts each work bead's cards when its item starts, in lite-work and (from phase 2a) lite-build | 1 |
 | `executor-t1` | `lite-t1` | `superpowers.implementer` | 1 |
 | `executor-t2` | `lite-t2` | | 1 |
 | `executor-t3` | `lite-t3` | | 1 |
 | `card-reviewer-t1`, `-t2`, `-t3` | `lite-card-review-t1`, `-t2`, `-t3` | `superpowers.code-quality-reviewer` for the per-task review; one `card-reviewer` on `lite-t1` until 2026-11-14 | 1 |
-| `spec-author` | `lite-plan` | `superpowers.brainstorming` | 2 |
-| `plan-author` | `lite-plan` | `superpowers.writing-plans` | 2 |
-| `plan-reviewer` | `lite-plan` | `superpowers.plan-reviewer` | 2 |
-| `code-reviewer` | `lite-review` | `superpowers.code-reviewer` | 2 |
-| `cross-reviewer` | `lite-review-cross` | | 2 |
+| `spec-author` | `lite-plan` | `superpowers.brainstorming` | 2c |
+| `plan-author` | `lite-plan` | `superpowers.writing-plans` | 2b |
+| `plan-reviewer` | `lite-plan` | `superpowers.plan-reviewer` | 2b |
+| `code-reviewer` | `lite-review` | `superpowers.code-reviewer` | 2c |
+| `cross-reviewer` | `lite-review-cross` | | 2c |
 | `selector` | `lite-ops` | | 4 |
 
 Prompts for these agents follow four rules:
@@ -285,9 +286,8 @@ which is what makes FreeNetRadio's drain chains fragile.
 
 ### Phase 2 and code in plans
 
-This conflicts with phase 2's mechanical cutting: a superpowers plan holds complete code in every
-step, and pasting it into a card would bring the same problem back. Phase 2 has to choose between
-plans without code and cards that leave it out.
+A superpowers plan holds complete code in every step, and pasting it into a card would bring the
+same problem back. Phase 2 settles it with plans without code; see "2b: plans without code".
 
 ### Task kinds
 
@@ -808,7 +808,158 @@ used its own formulas, not `superpowers-lite-work`, whose drain has the same sha
   slot through the city config afterwards is wrong once the config changes; recording the model
   at run time needs a way to ask gc for a provider's resolved model.
 - **The cap of 10.** It may be too low for a city on free models.
-- **lite-build** still runs v1's per-task review and gets none of this until phase 2.
+- **lite-build** still runs v1's per-task review and gets none of this until phase 2a.
+
+## Phase 2: lite-build on the tiered loop
+
+Status: designed 2026-12-12 against lite `a24c7b3`, superpowers and gascity at `390cac1a`,
+gc 1.5.1. Not built.
+
+Today `superpowers-lite-build` brainstorms, plans and decomposes as superpowers does, then drains
+the task beads through `superpowers-lite-development`: `superpowers.implementer` on the city's
+default provider plus one `superpowers.code-quality-reviewer`. Only `superpowers-lite-work`
+reaches the card cutter, the executors and the card reviewers. Phase 2 sends lite-build's tasks
+through the same per-item loop, so the pack keeps one implementation loop instead of two.
+
+### Evidence: the hybrid route
+
+FreeNetRadio stage 5 ran as four lite-build workflows (`fnr-qrmws`, `fnr-wihtn`, `fnr-orzen`,
+`fnr-v757q`, 2026-11-27 to 11-30) on a hand-made version of 2a below. A human-only bead blocked
+each `implement` step. Once decompose had filed the plan's tasks as chained beads in a convoy
+that already carried the target branch, `gc sling <rig>/gc.run-operator <convoy> --on
+superpowers-lite-work` drained them. When the hold was released, the implement drain found every
+member closed and passed, and summarize-implementation, review, finalize and commit-docs ran on
+the landed branch. Builds B and D landed every task at T1 (7 and 4 tasks). Build A landed 13 of
+15 at T1 and the other two at T3 on hand-repaired cards, and card defects in B and C were also
+repaired by hand (see "Card repair and resume").
+
+Two costs showed up:
+
+- **Code paid for twice.** Build D's approved plan has 1,719 lines, 1,166 of them inside code
+  blocks, written on Opus because `writing-plans` demands complete code in every step. Each task
+  bead points the cutter at its plan section ("where this bead says less or differs, the section
+  wins"), and the cutter, also on Opus, then has to leave that code out of the card.
+- **No per-item summaries.** Lite items record no `gc.implementation.summary_path`, the key
+  `summarize-implementation` reads, so build D's summary cites the task beads and the landed
+  commit instead. It passed validation, but only because the agent worked around the gap.
+
+### Scope
+
+| Step | Change | Done when |
+|---|---|---|
+| 2a | `implement` drains `superpowers-lite-work-item`; the v1 development formulas go | a lite-build run lands every task through the ladder with no hand steps |
+| 2b | plans without code, from lite's own plan author and plan reviewer | a code-free plan passes plan-review, and its items' T1 rate and token use are measured against build D |
+| 2c | lite agents for the remaining stages (brainstorming, decompose, branch review, operator steps) | a lite-build run completes with only `lite-*` agents |
+
+Each step is usable on its own. 2a gives lite-build the tiered loop, 2b removes the double cost,
+and 2c is phase 2's original goal, which nothing waits on.
+
+### 2a: the tiered implement step
+
+- **Override `implement`** by step id: `gc.run_target = superpowers-lite.operator`, as in
+  lite-work's drain step; drain `context = "separate"`, `formula = "superpowers-lite-work-item"`,
+  `member_access = "exclusive"`; and a lite step text. The inherited text tells the agent to use
+  the Superpowers implementation skill, which no longer applies.
+- **Separate drains only.** Each tier is its own agent on its own slot, so the loop cannot run in
+  one shared session. lite-build lists only `separate` in `allowed_drain_policies` and overrides
+  `implement-same-session` with a step that fails at once and says why. If gc already refuses the
+  policy at sling time (open question 1), the override is dropped.
+- **Target and order.** Decompose's convoy carries the build's target, and `prepare-worktree`
+  takes the bead's `target`, else the convoy's, so nothing changes. Decompose writes the
+  dependency edges; an item whose blocker has not landed fails at `prepare-worktree`, and later
+  items are marked `lite.result=skipped`, as in lite-work.
+- **Ladder budget.** lite-build declares the six `lite_t*_attempts` and `lite_t*_rounds` vars as
+  lite-work does. `budget.resolve` reads them from the item root as `gc.var.*`; whether gc copies
+  a build root's vars onto drained item roots is open question 2. Rig `formula_vars` and the city
+  env keep working either way.
+- **Per-item summary.** `close-anchor` writes `summary.md` in the item's artifact directory:
+  each card's goal and the tier it passed at, the landed commit, the `done_when` commands with
+  their results, and the files touched. It records the path as `gc.implementation.summary_path`
+  on the work bead. A script writes it, not a model, and lite-work items get it too.
+- **Failure.** A blocked item fails, later chained items are skipped, the implement drain closes
+  failed, and summarize-implementation never starts. Until "Card repair and resume" is built,
+  recovery is the hand procedure from build B: repair, unset the `lite.*` keys, sling lite-work on
+  the same convoy, then close `implement` by hand. That is no worse than the hybrid route. Whether
+  a failed implement drain can be resumed in place is open question 3.
+- **Removed.** `superpowers-lite-development`, `-development-item`, `-implementation` and
+  `superpowers-lite-task-review`, their step files under `assets/workflows/`, and their README
+  rows. `superpowers-lite-implementation` drains an approved convoy without planning, which
+  lite-work already does. Cities can drop their rig patches on `superpowers.implementer` and
+  `superpowers.code-quality-reviewer`.
+- **Repin.** The drain formula changes under running workflows, so drain every lite-build and
+  lite-work convoy before a city pins 2a.
+
+### 2b: plans without code
+
+Decision, which settles "Phase 2 and code in plans": plans hold no code, and cards are still cut
+per item from the live worktree.
+
+Cards cannot be cut at decompose time. `cut-card-finish` requires every line of a Context code
+block to exist in the clean worktree, and a later task's context is often code an earlier task
+writes. Cutting every card up front would bring code back into cards, or leave out Context. So
+decompose keeps filing scope beads, and the pipeline table's "one card per task" at decompose is
+dropped.
+
+- **Plan step.** lite overrides `plan` with its own agent, `superpowers-lite.plan-author` on
+  `lite-plan`, and its own step text, without the `writing-plans` skill. That skill requires
+  "Complete code in every step" and code blocks for every code step
+  (`superpowers/skills/writing-plans/SKILL.md:113,118`), and a step text telling an agent to
+  disobey a skill it has loaded leaves it with two contradicting instructions.
+- **Task shape.** Each `### Task N` has a card's sections without Context and checklist: goal,
+  files (paths or patterns), interfaces (signatures without bodies, at most 40 lines), steps
+  naming each test and the behaviour it pins down, `done_when` commands, dependencies on earlier
+  tasks, and out of scope. The cutter then adds context from the worktree, splits a task that
+  needs more than one card (at most 10), and checks the task against the code as it stands. The
+  artifact stays `gc.build.plan.v1`, and "Card size" applies to tasks.
+- **Plan review.** lite overrides `plan-review` to run on its own `plan-reviewer` (`lite-plan`),
+  adding the pipeline table's question: can a cheap model finish each task from its card once
+  context is added, and does any task carry code? Whether a step override can change the run
+  target inside the expanded `superpowers-plan-review`, or lite must ship that expansion itself,
+  is open question 4.
+- **Decompose** stays on `gc.task-decomposer`, unchanged.
+
+Measure on the first build after 2b, against FreeNetRadio stage 5: plan output tokens, cutter
+output tokens per item, and the T1 pass rate. The plan should shrink by most of its code share.
+The cutter may grow, since it can no longer read finished code, and the T1 rate shows whether the
+cards lost precision. If the cutter grows by more than the plan saved, the plan should carry more
+design prose, still without code.
+
+### 2c: the remaining agents
+
+The original phase 2 list: `spec-author`, `code-reviewer` and `cross-reviewer` from the Agents
+table, plus lite agents for the steps still on `gc.task-decomposer` and `gc.run-operator`
+(decompose, summarize-implementation, commit-docs). Tiered implementation needs none of them.
+Schedule it after 2b's measurements.
+
+### Rejected
+
+- **Keep lite-build on v1 and document the hybrid route.** Each build needs four hand steps (hold
+  bead, `blocks` edge, sling, release), and each is a chance to stall the build. It worked four
+  times, each with a human watching.
+- **Cut every card at decompose.** See 2b.
+- **Keep superpowers' plan step and tell it to drop the code.** It contradicts the loaded skill.
+- **Run the tiered loop in a shared session.** Its tiers are separate agents on separate slots.
+
+### Open questions
+
+To answer in a throwaway city before building, as phase 1 did:
+
+1. Does gc refuse `drain_policy=same-session` at sling time when the build's methodology lists
+   only `separate`?
+2. Does a `--var` on the lite-build sling reach drained item roots as `gc.var.*`?
+3. After an item fails, can the failed implement drain be resumed in place, or does recovery need
+   a fresh lite-work sling plus closing `implement` by hand?
+4. Can a step override change the run target inside an expanded formula (`plan-review`), or must
+   lite ship its own expansion?
+
+### Building it
+
+1. Answer open questions 1 to 3 in a throwaway city, with agents played by hand.
+2. Build 2a with its tests, including the summary writer in `close-anchor`.
+3. Run one real lite-build on 2a. gcexp's new `paintbrush` rig is the first candidate.
+4. Answer open question 4, build 2b, and run it on the next real build to take the
+   measurements above.
+5. 2c, when the measurements are in.
 
 ## Calibration and metrics
 
@@ -846,8 +997,8 @@ start on a cheaper slot, and one that escalates often can start at T2.
 
 ## Relation to superpowers
 
-v2 keeps six of nine stages as superpowers runs them. It overrides `decompose` and the whole
-per-item formula by step id, and replaces every agent. Lite's existing rule applies: bump the
+v2 keeps six of nine stages as superpowers runs them. It overrides `plan`, `plan-review` and
+`implement` by step id, drains its own per-item formula, and replaces every agent. Lite's existing rule applies: bump the
 superpowers pin and lite together, and recompile every lite formula after a bump.
 
 If superpowers bumps keep breaking the overrides, lite drops the superpowers import, extends
@@ -872,7 +1023,7 @@ For the owner to review and file, kept in `gcexp/upstream-drafts/`:
 | Phase | Scope | Done when |
 |---|---|---|
 | 1 | Slots; `operator`, `card-cutter`, executors, `card-reviewer`; card schema; checks; per-item loop; `bugfix` and `tdd-feature` kinds; lite-work on the loop; first calibration cards | lite-work drains a simpletracker convoy with T1 on a cheap model, and every escalation is recorded |
-| 2 | lite-build: own planning and review agents, `decompose` emits cards, cross-family review | a lite-build run completes with only `lite-*` agents |
+| 2 | lite-build: 2a tiered implement step, 2b plans without code, 2c own agents for the remaining stages and cross-family review (see "Phase 2: lite-build on the tiered loop") | 2a: a lite-build run lands every task through the ladder with no hand steps; 2c: a lite-build run completes with only `lite-*` agents |
 | 3 | More kinds, chosen by escalation rate; calibration formula | each kind has an escalation rate from real runs |
 | 4 | Learnings step; discovery and design panels | |
 
