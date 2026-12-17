@@ -17,7 +17,7 @@ import pytest
 from litetools import card as cards
 from litetools import commands
 from litetools.ladder import Tier, first_attempt
-from litetools.result import Ok
+from litetools.result import Err, Ok
 
 PACK = Path(__file__).resolve().parents[2]
 FAKE_GC = Path(__file__).resolve().parent / "fake_gc.py"
@@ -67,6 +67,11 @@ def with_done_when(command: str, card: str = CARD) -> str:
 
 def git(repo: Path, *args: str) -> str:
     return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True).stdout.strip()
+
+
+def attempt_trailer(repo: Path) -> str:
+    """Return the ``Lite-Attempt`` trailer of the repository's last commit."""
+    return git(repo, "log", "-1", "--format=%(trailers:key=Lite-Attempt,valueonly)")
 
 
 @dataclass
@@ -213,7 +218,7 @@ def attempted(
     for name, text in (extra or {}).items():
         (world.worktree / name).parent.mkdir(parents=True, exist_ok=True)
         (world.worktree / name).write_text(text)
-    finished = world.run("attempt-finish", "--summary", f"{tier} change")
+    finished = world.run("attempt-finish", "--subject", f"make the {tier} change", "--summary", f"{tier} change")
     assert finished.returncode == 0, finished.stderr
 
 
@@ -843,7 +848,7 @@ def test_an_attempt_on_a_repaired_card_is_keyed_by_its_revision_after_a_passing_
     assert world.meta("s-att-v2")["lite.revision"] == "2"
     assert "lite.attempt.v2.t1.started_at" in world.meta(ANCHOR)
     (world.worktree / "src" / "app.txt").write_text("fixed\n")
-    assert world.run("attempt-finish", "--summary", "v2 change").returncode == 0
+    assert world.run("attempt-finish", "--subject", "change the app", "--summary", "v2 change").returncode == 0
     assert (world.card_dir() / "attempts" / "v2.t1" / "report.md").exists()
     assert (world.card_dir() / "attempts" / "t1" / "report.md").exists()
     checked = verified(world, "t1", name="s-ver-v2")
@@ -962,44 +967,78 @@ def test_attempt_finish_commits_and_reports(world: World) -> None:
     base = world.meta(ANCHOR)["lite.base_commit"]
     head = git(world.worktree, "rev-parse", "HEAD")
     assert head != base
-    assert git(world.worktree, "log", "-1", "--format=%s") == "st-1 (t1): t1 change"
+    assert git(world.worktree, "log", "-1", "--format=%s") == "make the t1 change"
+    assert attempt_trailer(world.worktree) == "t1"
     report = (world.card_dir() / "attempts" / "t1" / "report.md").read_text()
     assert 'status = "done"' in report and f'commit = "{head}"' in report
     assert world.meta("s-att-t1")["lite.attempt_status"] == "done"
 
 
-def test_attempt_commit_carries_the_bead_trailer_and_a_short_subject(world: World) -> None:
+def test_attempt_commit_uses_the_executors_subject_and_carries_the_trailers(world: World) -> None:
     sealed(world)
     assert world.claim_and_run("s-att", "attempt", "attempt-start", tier="t1").returncode == 0
     (world.worktree / "src" / "app.txt").write_text("fixed\n")
-    summary = "x" * 100 + "\nsecond line"
-    assert world.run("attempt-finish", "--summary", summary).returncode == 0
-    subject = git(world.worktree, "log", "-1", "--format=%s")
-    assert subject.startswith("st-1 (t1): x") and len(subject) == 72
-    assert git(world.worktree, "log", "-1", "--format=%(trailers:key=Bead,valueonly)") == ANCHOR
+    summary = "Added the fix. " + "x" * 100 + "\nsecond line"
+    finished = world.run("attempt-finish", "--subject", "  fix the app text  ", "--summary", summary)
+    assert finished.returncode == 0, finished.stderr
+    assert git(world.worktree, "log", "-1", "--format=%s") == "fix the app text"
     assert summary in git(world.worktree, "log", "-1", "--format=%b")
+    assert git(world.worktree, "log", "-1", "--format=%(trailers:key=Bead,valueonly)") == ANCHOR
+    assert attempt_trailer(world.worktree) == "t1"
+    last_paragraph = git(world.worktree, "log", "-1", "--format=%B").split("\n\n")[-1]
+    assert last_paragraph.splitlines() == [f"Bead: {ANCHOR}", "Lite-Attempt: t1"]
+
+
+def test_attempt_message_puts_the_trailers_together_last() -> None:
+    message = commands._attempt_message("st-1", "2/3 t1.2", "add the parser", "Added it.\n\nMore.")
+    assert message == "add the parser\n\nAdded it.\n\nMore.\n\nBead: st-1\nLite-Attempt: 2/3 t1.2\n"
 
 
 @pytest.mark.parametrize(
-    ("summary", "subject"),
+    ("subject", "reason"),
     [
-        ("Fixed it. Then more detail.", "st-1 (t1): Fixed it"),
-        ("v1.2 parser fixed", "st-1 (t1): v1.2 parser fixed"),
-        ("word " * 30, "st-1 (t1): " + " ".join(["word"] * 12)),
+        ("", "must not be empty"),
+        ("   ", "must not be empty"),
+        ("add one\nadd two", "one line"),
+        ("x" * 73, "73 characters"),
+        ("add the parser.", "period"),
     ],
 )
-def test_attempt_subject_is_the_first_sentence_cut_at_a_word(summary: str, subject: str) -> None:
-    message = commands._attempt_message("st-1", first_attempt(Tier.T1).key, summary)
-    assert message.splitlines()[0] == subject
-    assert len(subject) <= 72
+def test_check_subject_refuses_what_no_convention_takes(subject: str, reason: str) -> None:
+    checked = commands._check_subject(subject)
+    assert isinstance(checked, Err) and reason in checked.error
+
+
+def test_check_subject_takes_72_characters_stripped() -> None:
+    assert commands._check_subject(" " + "x" * 72 + " ") == Ok("x" * 72)
+
+
+def test_attempt_finish_refuses_a_bad_subject_and_commits_nothing(world: World) -> None:
+    sealed(world)
+    assert world.claim_and_run("s-att", "attempt", "attempt-start", tier="t1").returncode == 0
+    (world.worktree / "src" / "app.txt").write_text("fixed\n")
+    head = git(world.worktree, "rev-parse", "HEAD")
+    refused = world.run("attempt-finish", "--subject", "fix the app.", "--summary", "fixed")
+    assert refused.returncode == 1 and "period" in refused.stderr + refused.stdout
+    assert git(world.worktree, "rev-parse", "HEAD") == head
+    assert not (world.card_dir() / "attempts" / "t1" / "report.md").exists()
+
+
+def test_attempt_finish_pairs_subject_with_summary_only(world: World) -> None:
+    sealed(world)
+    world.claim_and_run("s-att-t1", "attempt", "attempt-start", tier="t1")
+    missing = world.run("attempt-finish", "--summary", "fixed")
+    assert missing.returncode == 1 and "--subject" in missing.stderr + missing.stdout
+    stray = world.run("attempt-finish", "--subject", "fix it", "--blocker", "work", "--blocked", "stuck")
+    assert stray.returncode == 1 and "--subject" in stray.stderr + stray.stdout
 
 
 def test_attempt_finish_needs_exactly_one_of_summary_or_blocked(world: World) -> None:
     sealed(world)
     world.claim_and_run("s-att-t1", "attempt", "attempt-start", tier="t1")
     assert world.run("attempt-finish").returncode == 1
-    assert world.run("attempt-finish", "--summary", "a", "--blocked", "b").returncode == 1
-    assert world.run("attempt-finish", "--summary", "  ").returncode == 1
+    assert world.run("attempt-finish", "--subject", "change the app", "--summary", "a", "--blocked", "b").returncode == 1
+    assert world.run("attempt-finish", "--subject", "change the app", "--summary", "  ").returncode == 1
 
 
 def test_clean_t1_attempt_passes_checks_and_approval_lands(world: World) -> None:
@@ -1152,7 +1191,7 @@ def test_deleting_a_test_goes_to_the_reviewer_with_the_removal_listed(world: Wor
     world.claim_and_run("s-att-t1", "attempt", "attempt-start", tier="t1")
     (world.worktree / "src" / "app.txt").write_text("fixed\n")
     (world.worktree / "tests" / "app_test.txt").unlink()
-    assert world.run("attempt-finish", "--summary", "drop test").returncode == 0
+    assert world.run("attempt-finish", "--subject", "change the app", "--summary", "drop test").returncode == 0
     result = verified(world, "t1")
     assert result.returncode == 0, result.stderr
     assert world.meta("s-ver-t1")["lite.checks"] == "passed"
@@ -1229,7 +1268,7 @@ def test_attempt_finish_needs_a_blocker_kind_with_blocked_and_only_then(world: W
     world.claim_and_run("s-att-t1", "attempt", "attempt-start", tier="t1")
     missing = world.run("attempt-finish", "--blocked", "b")
     assert missing.returncode == 1 and "--blocker" in missing.stderr
-    extra = world.run("attempt-finish", "--summary", "a", "--blocker", "card")
+    extra = world.run("attempt-finish", "--subject", "change the app", "--summary", "a", "--blocker", "card")
     assert extra.returncode == 1 and "--blocker goes with --blocked only" in extra.stderr
     assert world.bead("s-att-t1")["status"] == "in_progress"
 
@@ -1263,7 +1302,7 @@ def test_an_approved_retry_lands_with_both_attempts_recorded(world: World) -> No
     assert meta["lite.attempt.t1.r2"] == "approved" and meta["lite.passed_tier"] == "t1"
     assert "lite.card_overlap.t1.r2" in meta
     assert (world.card_dir() / "attempts" / "t1.r2" / "report.md").exists()
-    assert git(world.worktree, "log", "-1", "--format=%s").startswith("st-1 (t1.r2): ")
+    assert attempt_trailer(world.worktree) == "t1.r2"
 
 
 def test_a_rejected_retry_escalates_to_t2_from_the_base(world: World) -> None:
@@ -1632,7 +1671,7 @@ def test_the_first_attempt_on_a_repaired_card_sees_the_repair_and_the_work_befor
     again = world.run("attempt-start")
     assert "already started" in again.stdout and f"The repair, as a diff of the card: {repair}" in again.stdout
     (world.worktree / "src" / "app.txt").write_text("fixed\n")
-    assert world.run("attempt-finish", "--summary", "v2 change").returncode == 0
+    assert world.run("attempt-finish", "--subject", "change the app", "--summary", "v2 change").returncode == 0
     checked = verified(world, "t1", name="s-ver-v2")
     assert "Every check passed" in checked.stdout, checked.stdout + checked.stderr
     assert f"The repair, as a diff of the card: {repair}" in checked.stdout
@@ -1643,7 +1682,7 @@ def test_sessions_on_the_first_revision_see_no_repair(world: World) -> None:
     started = world.claim_and_run("s-att-t1", "attempt", "attempt-start", tier="t1")
     assert started.returncode == 0 and "repair" not in started.stdout.lower()
     (world.worktree / "src" / "app.txt").write_text("fixed\n")
-    assert world.run("attempt-finish", "--summary", "change").returncode == 0
+    assert world.run("attempt-finish", "--subject", "change the app", "--summary", "change").returncode == 0
     checked = verified(world, "t1")
     assert "Every check passed" in checked.stdout and "repair" not in checked.stdout.lower()
     assert not list(world.card_dir().glob("card.v*.diff"))
@@ -2034,7 +2073,8 @@ def test_approving_a_card_with_cards_left_moves_to_the_next_card_at_t1(world: Wo
     assert "lite.passed_tier" not in meta and "lite.attempt.t1" not in meta
     assert "lite.card.1.card_overlap.t1" in meta and "lite.card.1.files_touched.t1" in meta
     assert world.meta("s-att-c1")["lite.card"] == "1" and world.meta("s-ver-c1")["lite.card"] == "1"
-    assert git(world.worktree, "log", "-1", "--format=%s") == "st-1 (1/2 t1): t1 change"
+    assert git(world.worktree, "log", "-1", "--format=%s") == "make the t1 change"
+    assert attempt_trailer(world.worktree) == "1/2 t1"
     assert (world.card_dir(1) / "attempts" / "t1" / "report.md").exists()
 
 
@@ -2076,7 +2116,7 @@ def test_the_last_card_lands_every_card_and_records_the_highest_tier(world: Worl
     assert git(world.worktree, "rev-parse", "HEAD") == first
     assert "reset to where card 2 of 2 starts" in started.stdout
     (world.worktree / "src" / "app.txt").write_text("fixed\npolished\n")
-    assert world.run("attempt-finish", "--summary", "t2 polish").returncode == 0
+    assert world.run("attempt-finish", "--subject", "change the app", "--summary", "t2 polish").returncode == 0
     result = verified(world, "t2", name="s-ver-c2t2")
     assert result.returncode == 0, result.stderr
     assert "This is card 2 of 2" in result.stdout
@@ -2091,7 +2131,9 @@ def test_the_last_card_lands_every_card_and_records_the_highest_tier(world: Worl
     branch = f"refs/heads/lite/{ANCHOR}"
     assert git(world.rig, "rev-parse", branch) == git(world.worktree, "rev-parse", "HEAD")
     subjects = git(world.rig, "log", "--format=%s", f"main..{branch}").splitlines()
-    assert subjects == ["st-1 (2/2 t2): t2 polish", "st-1 (1/2 t1): t1 change"]
+    assert subjects == ["change the app", "make the t1 change"]
+    trailers = git(world.rig, "log", "--format=%(trailers:key=Lite-Attempt,valueonly)", f"main..{branch}")
+    assert [line for line in trailers.splitlines() if line] == ["2/2 t2", "1/2 t1"]
 
 
 def test_the_last_card_refuses_to_land_when_an_earlier_card_never_passed(world: World) -> None:
@@ -2206,7 +2248,7 @@ def test_an_attempt_records_its_session_slot_and_times(world: World) -> None:
     assert STAMP.fullmatch(meta["lite.attempt.t1.started_at"])
     assert "lite.attempt.t1.finished_at" not in meta
     (world.worktree / "src" / "app.txt").write_text("fixed\n")
-    assert world.run("attempt-finish", "--summary", "fixed it", env=T1_SLOT).returncode == 0
+    assert world.run("attempt-finish", "--subject", "change the app", "--summary", "fixed it", env=T1_SLOT).returncode == 0
     meta = world.meta(ANCHOR)
     assert STAMP.fullmatch(meta["lite.attempt.t1.finished_at"])
     assert meta["lite.attempt.t1.finished_at"] >= meta["lite.attempt.t1.started_at"]

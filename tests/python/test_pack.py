@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from litetools import budget
+from litetools import budget, commands
 
 PACK = Path(__file__).resolve().parents[2]
 V2_FORMULAS = ("superpowers-lite-work", "superpowers-lite-work-item", "superpowers-lite-next")
@@ -234,6 +234,16 @@ def test_executor_prompts_allow_unlisted_files_as_the_attempt_step_does() -> Non
         prompt = (PACK / "agents" / f"executor-{tier}" / "prompt.template.md").read_text(encoding="utf-8")
         assert "only the files" not in prompt, tier
         assert "say in your summary which" in prompt and "the reviewer judges it" in prompt, tier
+
+
+def test_the_attempt_texts_ask_for_a_subject_in_the_repositorys_convention() -> None:
+    step = (PACK / "assets" / "workflows" / "superpowers-lite-work-item" / "attempt.md").read_text(encoding="utf-8")
+    printed = "\n".join(commands._attempt_finish_lines())
+    for text in (step, printed):
+        flat = " ".join(text.split())
+        assert 'attempt-finish --subject "<commit subject>" --summary' in flat
+        assert "documented commit convention" in flat
+        assert "imperative mood, first word lowercase, at most 72 characters, no period at the end" in flat
 
 
 def test_lite_build_implements_through_the_tiered_loop_in_separate_sessions() -> None:

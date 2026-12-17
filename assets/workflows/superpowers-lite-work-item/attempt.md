@@ -29,7 +29,7 @@ work already in the worktree.
 
 Finish with exactly one of these, then exit:
 
-    gc superpowers-lite attempt-finish --summary "<what you changed and why>"
+    gc superpowers-lite attempt-finish --subject "<commit subject>" --summary "<what you changed and why>"
     gc superpowers-lite attempt-finish --blocker card --blocked "<what in the card cannot be met>"
     gc superpowers-lite attempt-finish --blocker work --blocked "<what stops you>"
 
@@ -39,5 +39,10 @@ or the code, or it leaves open a decision you must not make. A stronger model
 would get the same card, so the item stops for a human. Use `--blocker work`
 when the card is sound but you cannot make the change work; a stronger tier
 tries next.
+
+Write `--subject` as the repository's documented commit convention says
+(CONTRIBUTING, AGENTS.md, CLAUDE.md or the like). If it documents none: imperative
+mood, first word lowercase, at most 72 characters, no period at the end, for
+example `add the row view to the fill`. Do not copy older subjects from `git log`.
 
 Do not commit, push, or touch beads; attempt-finish commits for you.

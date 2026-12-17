@@ -1087,7 +1087,10 @@ def _attempt_finish_lines() -> list[str]:
         "",
         "Run builds and tests through `gc superpowers-lite run '<command>'`.",
         "When every done_when command passes, run:",
-        '  gc superpowers-lite attempt-finish --summary "<one paragraph: what you changed and why>"',
+        '  gc superpowers-lite attempt-finish --subject "<commit subject>" --summary "<one paragraph: what you changed and why>"',
+        "Write the subject as the repository's documented commit convention says (CONTRIBUTING,",
+        "AGENTS.md, CLAUDE.md or the like). If it documents none: imperative mood, first word",
+        "lowercase, at most 72 characters, no period at the end, e.g. \"add the row view to the fill\".",
         "If the card cannot be met as written (a done_when command fails without your change or",
         "cannot pass, the card contradicts itself or the code, or it leaves a decision open), run:",
         '  gc superpowers-lite attempt-finish --blocker card --blocked "<what in the card cannot be met>"',
@@ -1151,37 +1154,55 @@ def _run_still_running_text(command: str, state: donewhen.State) -> str:
 
 
 def _attempt_label(ref: CardRef, attempt: Attempt) -> str:
-    """Name an attempt in commit subjects: ``t1.2``, or ``2/3 t1.2`` on a split item."""
+    """Name an attempt in its commit's trailer: ``t1.2``, or ``2/3 t1.2`` on a split item."""
     return attempt.key if ref.total == 1 else f"{ref.number}/{ref.total} {attempt.key}"
 
 
-def _attempt_message(bead_id: str, label: str, summary: str) -> str:
-    """Build an attempt's commit message: a subject of at most 72 characters, the summary, the trailer.
+def _check_subject(subject: str) -> Result[str, str]:
+    """Return the executor's commit subject stripped, or why git history would not take it.
 
-    The ``Bead:`` trailer ties the code to the task's evidence, so it must sit
-    alone in the last paragraph, where git reads trailers.
+    Only what holds in every commit convention is checked here; the mood and
+    case of the words are the convention's, which the step text tells the
+    executor to follow.
     """
-    text = summary.strip()
-    first_sentence = re.split(r"(?<=[.!?])\s", text.splitlines()[0], maxsplit=1)[0].rstrip(".!?")
-    prefix = f"{bead_id} ({label}): "
-    subject = prefix + first_sentence
-    if len(subject) > MAX_SUBJECT_LENGTH:
-        cut = subject[:MAX_SUBJECT_LENGTH]
-        last_space = cut.rfind(" ")
-        subject = cut[:last_space] if last_space > len(prefix) else cut
-    return f"{subject.rstrip()}\n\n{text}\n\nBead: {bead_id}\n"
+    text = subject.strip()
+    if not text:
+        return Err("--subject must not be empty")
+    if "\n" in text:
+        return Err("--subject must be one line; put the detail in --summary")
+    if len(text) > MAX_SUBJECT_LENGTH:
+        return Err(f"--subject is {len(text)} characters; keep it to {MAX_SUBJECT_LENGTH}")
+    if text.endswith("."):
+        return Err("--subject must not end with a period")
+    return Ok(text)
 
 
-def attempt_finish(ctx: Ctx, summary: str | None, blocked: str | None, blocker: Blocker | None) -> Outcome:
+def _attempt_message(bead_id: str, label: str, subject: str, summary: str) -> str:
+    """Build an attempt's commit message: the executor's subject, the summary, the trailers.
+
+    The ``Bead:`` trailer ties the code to the task's evidence, so the trailers
+    sit together in the last paragraph, where git reads them.
+    """
+    return f"{subject}\n\n{summary.strip()}\n\nBead: {bead_id}\nLite-Attempt: {label}\n"
+
+
+def attempt_finish(
+    ctx: Ctx, summary: str | None, subject: str | None, blocked: str | None, blocker: Blocker | None
+) -> Outcome:
     """Commit the attempt, write its report and close the attempt step.
 
     Args:
         summary: What the attempt changed, when it is done.
+        subject: The commit subject, required with ``summary``.
         blocked: Why the attempt stopped, when it is blocked.
         blocker: Whether the card or the work blocked it; required with ``blocked``.
     """
     if (summary is None) == (blocked is None):
         return Err("pass exactly one of --summary or --blocked")
+    if summary is not None and subject is None:
+        return Err("--summary needs --subject: the commit subject, in the repository's commit convention")
+    if blocked is not None and subject is not None:
+        return Err("--subject goes with --summary only; a blocked attempt commits nothing")
     if blocked is not None and blocker is None:
         return Err(
             "say what blocks you with --blocker: card when the card cannot be met as written, "
@@ -1210,7 +1231,10 @@ def attempt_finish(ctx: Ctx, summary: str | None, blocked: str | None, blocker: 
     status = reports.Status.DONE if summary is not None else reports.Status.BLOCKED
     commit = ""
     if status is reports.Status.DONE:
-        message = _attempt_message(item.anchor.bead_id, _attempt_label(scope.value.ref, attempt), text)
+        checked = _check_subject(subject or "")
+        if isinstance(checked, Err):
+            return checked
+        message = _attempt_message(item.anchor.bead_id, _attempt_label(scope.value.ref, attempt), checked.value, text)
         made = gitops.commit_all(workdir.value, message)
         if isinstance(made, Err):
             return made
