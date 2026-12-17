@@ -1,0 +1,3 @@
+description = "Lite branch fixer: fixes the required findings of the whole-branch review on the build branch"
+scope = "rig"
+provider = "lite-review-fix"

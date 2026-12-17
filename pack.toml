@@ -37,6 +37,10 @@ base = "provider:lite-t3"
 [providers.lite-review-cross]
 base = "provider:lite-t3"
 
+# Fixes for the whole-branch review's findings, on the build branch.
+[providers.lite-review-fix]
+base = "provider:lite-t3"
+
 # Operator chores, selectors and gates.
 [providers.lite-ops]
 base = "provider:lite-t1"

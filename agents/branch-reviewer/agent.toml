@@ -1,0 +1,3 @@
+description = "Lite branch reviewer: reviews the whole build branch's code once every task has landed"
+scope = "rig"
+provider = "lite-review"

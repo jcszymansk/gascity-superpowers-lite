@@ -2,13 +2,14 @@
 
 A Gas City pack that runs the [superpowers](https://github.com/gastownhall/gascity-packs/tree/main/superpowers)
 build pipeline with a tiered implementation loop. Brainstorming, the written spec, the plan, plan
-review, decomposition and the final code-review fan-out are superpowers' own. Implementation
-changes:
+review and decomposition are superpowers' own. Implementation and the final whole-branch review
+change:
 
 | | superpowers | superpowers-lite |
 |---|---|---|
 | Per task | one implementer session (the city's default model) doing TDD, then a spec-compliance and a code-quality reviewer, up to 6 review loops | a card cutter turns the task into a card with `done_when` commands; executors on cheap, middle and strong slots (T1 to T3) attempt it within a budget, each attempt checked by script and reviewed once; T3 needs a human's approval |
 | A task that cannot be done as written | the review loop runs out | the item waits at a card gate until a human repairs the card (`resume`) or gives it up (`abandon`) |
+| Whole-branch review | superpowers' code and quality reviewers, fixes by the implementer, all on the city's default provider | the same loop on lite's agents and slots (`lite-review`, `lite-review-cross`, `lite-review-fix`); the fixer removes its worktree, so `commit-docs` finds the branch free |
 | Lasting documents | stay with the other artifacts | requirements, design and final report are committed to the integration branch (see "Build documents") |
 
 ## Formulas
@@ -19,10 +20,12 @@ changes:
 | `superpowers-lite-work` | none | Bugfixes and small changes with no build plan, or an already approved convoy: drain a convoy of work beads. Sling this. |
 | `superpowers-lite-work-item` | none | One work bead: a task card, a T1 attempt and its verify step. Internal. |
 | `superpowers-lite-next` | none (expansion) | What follows a verify or approval step: an attempt at some tier, a human gate, or land. Internal. |
+| `superpowers-lite-code-review` | none (expansion) | `superpowers-lite-build`'s `review` step: superpowers-code-review's loop with its three lanes on `branch-reviewer`, `cross-reviewer` and `branch-fixer`. The operator steps keep superpowers' texts. Internal. |
 
 Apart from `docs_dir` and the ladder budget (`lite_t1_attempts` to `lite_t3_rounds`, see "Ladder
 budget"), all `superpowers-lite-build` variables are superpowers' own; see its README.
-`implementation_formula` and `implementation_item_formula` name the lite formulas. Only
+`implementation_formula` and `implementation_item_formula` name the lite formulas;
+`implementation_target` and `code_review_formula` route no step (`prepare` only records them). Only
 `drain_policy=separate` is allowed: each tier is its own agent, so the loop cannot share one
 session, and the build's `prepare` step blocks any other policy.
 `brainstorming_approval_mode` defaults to `interactive` instead of superpowers' `autonomous`, so
@@ -276,6 +279,9 @@ another model or harness by redefining its slot under the same name in `city.tom
 | `card-reviewer-t1` | `lite-card-review-t1` | as `lite-t2` |
 | `card-reviewer-t2` | `lite-card-review-t2` | as `lite-t2` |
 | `card-reviewer-t3` | `lite-card-review-t3` | as `lite-t3` |
+| `branch-reviewer` | `lite-review` | as `lite-t3` |
+| `cross-reviewer` | `lite-review-cross` | as `lite-t3` |
+| `branch-fixer` | `lite-review-fix` | as `lite-t3` |
 
 ```toml
 [providers.lite-t1]
@@ -286,9 +292,14 @@ option_defaults = { model = "opencode-go/deepseek-v4.1-flash" }
 The reviewer is the only gate between a cheap executor and the target branch, so T1 work is
 reviewed one model up by default. A review reads the card, the diff and the report and runs no
 exploration or build of its own, so it costs far less than an attempt on the same model. To have
-Haiku review Haiku, point `lite-card-review-t1` back at `lite-t1`. `lite-review` and
-`lite-review-cross` are declared for later phases. A city-scope import puts the
+Haiku review Haiku, point `lite-card-review-t1` back at `lite-t1`. `lite-review-cross` is meant
+for another model family, as a second opinion. A city-scope import puts the
 agents in every rig; rigs need no import of their own.
+
+The three whole-branch review agents work as `gc-role-worker` agents, not through pack commands:
+their lanes close their own beads with the verdict keys gascity's review check reads. superpowers'
+agents share lite's namespace, so no lite agent may take a superpowers agent's name
+(`code-reviewer`, `review-fixer`, `plan-reviewer` and the rest); gc refuses the duplicate.
 
 ### Pack commands
 

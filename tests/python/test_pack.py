@@ -12,11 +12,26 @@ from litetools import budget
 PACK = Path(__file__).resolve().parents[2]
 V2_FORMULAS = ("superpowers-lite-work", "superpowers-lite-work-item", "superpowers-lite-next")
 TIERS = ("t1", "t2", "t3")
-AGENTS = ("operator", "card-cutter", *(f"executor-{t}" for t in TIERS), *(f"card-reviewer-{t}" for t in TIERS))
-SLOTS = (
-    "lite-t1", "lite-t2", "lite-t3", "lite-plan", "lite-review", "lite-review-cross", "lite-ops",
-    *(f"lite-card-review-{t}" for t in TIERS),
+STEP_AGENTS = ("operator", "card-cutter", *(f"executor-{t}" for t in TIERS), *(f"card-reviewer-{t}" for t in TIERS))
+# The whole-branch review lanes close their own beads with the verdict keys
+# gascity's approval check reads, so they work as gc-role-worker agents.
+REVIEW_AGENTS = {
+    "branch-reviewer": "lite-review",
+    "cross-reviewer": "lite-review-cross",
+    "branch-fixer": "lite-review-fix",
+}
+AGENTS = (*STEP_AGENTS, *REVIEW_AGENTS)
+# superpowers' agents at the pinned revision. An imported pack's agents share
+# lite's namespace, so a lite agent of the same name fails the city's config.
+SUPERPOWERS_AGENTS = (
+    "brainstorming", "code-quality-reviewer", "code-reviewer", "finisher", "implementer",
+    "plan-reviewer", "review-fixer", "spec-reviewer", "writing-plans",
 )
+SLOTS = (
+    "lite-t1", "lite-t2", "lite-t3", "lite-plan", "lite-review", "lite-review-cross", "lite-review-fix",
+    "lite-ops", *(f"lite-card-review-{t}" for t in TIERS),
+)
+STEP_TEXT_LIMIT = 4096
 STEP_COMMANDS = {
     "prepare-worktree": {"prepare-worktree"},
     "cut-card": {"cut-card-start", "cut-card-finish"},
@@ -81,7 +96,7 @@ def test_every_step_text_exists_and_names_its_commands(name: str) -> None:
         kind = step["metadata"]["lite.step"]
         text = (formula_dir / step["description_file"]).resolve().read_text(encoding="utf-8")
         assert set(COMMAND_RE.findall(text)) == STEP_COMMANDS[kind], step["id"]
-        assert len(text.encode()) < 4096, step["id"]
+        assert len(text.encode()) < STEP_TEXT_LIMIT, step["id"]
 
 
 def test_step_kinds_match_the_commands_that_check_them() -> None:
@@ -185,7 +200,12 @@ def test_agents_use_only_slots() -> None:
         assert config["provider"] in SLOTS
         assert "option_defaults" not in config
         prompt = (PACK / "agents" / agent / "prompt.template.md").read_text(encoding="utf-8")
-        assert '{{ template "lite-step-worker" . }}' in prompt
+        fragment = "gc-role-worker" if agent in REVIEW_AGENTS else "lite-step-worker"
+        assert re.findall(r'\{\{ template "([a-z-]+)" \. \}\}', prompt) == [fragment], agent
+
+
+def test_no_agent_shares_a_name_with_a_superpowers_agent() -> None:
+    assert not set(AGENTS) & set(SUPERPOWERS_AGENTS)
 
 
 def test_slots_set_model_and_effort_or_inherit() -> None:
@@ -234,3 +254,124 @@ def test_lite_build_implements_through_the_tiered_loop_in_separate_sessions() ->
     assert "superpowers-lite-work-item" in text and "Superpowers implementation skill" not in text
     for command in COMMAND_RE.findall(text):
         assert command in _commands(), command
+
+
+def _code_review_steps() -> dict[str, dict[str, Any]]:
+    data = _toml(PACK / "formulas" / "superpowers-lite-code-review.formula.toml")
+    steps = [*data["template"], *(child for step in data["template"] for child in step.get("children", []))]
+    return {step["id"].removeprefix("{target}").removeprefix("."): step for step in steps}
+
+
+LANES = {
+    "request-code-review": ("branch-reviewer", "review_verdict"),
+    "gap-analysis-review": ("cross-reviewer", "gap_verdict"),
+    "process-code-review": ("branch-fixer", "verdict"),
+}
+
+
+def test_code_review_lanes_run_on_the_review_agents_and_the_rest_on_the_operator() -> None:
+    steps = _code_review_steps()
+    assert set(steps) == {"", "setup-superpowers-code-review", "superpowers-code-review-loop", *LANES}
+    for step_id, step in steps.items():
+        target = step["metadata"]["gc.run_target"]
+        if step_id in LANES:
+            agent = LANES[step_id][0]
+            assert target == f"superpowers-lite.{agent}", step_id
+            assert _toml(PACK / "agents" / agent / "agent.toml")["provider"] == REVIEW_AGENTS[agent]
+            assert step["description_file"] == f"../assets/workflows/superpowers-lite-code-review/{{target}}.{step_id}.md"
+        else:
+            # The operator steps keep superpowers' texts, which resolve through the import.
+            assert target == "gc.run-operator", step_id
+            assert step["description_file"].startswith("../assets/workflows/superpowers-code-review/"), step_id
+
+
+def test_code_review_loop_keeps_superpowers_gates() -> None:
+    steps = _code_review_steps()
+    loop, final, fix = steps["superpowers-code-review-loop"], steps[""], steps["process-code-review"]
+    assert loop["needs"] == ["{target}.setup-superpowers-code-review"]
+    assert loop["check"]["max_attempts"] == 6
+    assert loop["check"]["check"]["path"] == ".gc/scripts/checks/implementation-review-approved.sh"
+    assert final["needs"] == ["{target}.superpowers-code-review-loop"]
+    assert final["check"]["check"]["path"] == ".gc/scripts/checks/build-artifact-valid.sh"
+    assert final["metadata"]["gc.build.artifact_schema"] == "gc.build.review.v1"
+    assert final["metadata"]["gc.build.artifact_path_keys"] == "{artifact_path_keys}"
+    assert fix["needs"] == ["{target}.request-code-review", "{target}.gap-analysis-review"]
+    assert fix["condition"] == "{{review_mode}} != report"
+    assert fix["metadata"]["gc.continuation_group"]
+    assert "implementation_target" not in _toml(PACK / "formulas" / "superpowers-lite-code-review.formula.toml")["vars"]
+
+
+def _lane_text(step_id: str) -> str:
+    path = PACK / "assets" / "workflows" / "superpowers-lite-code-review" / f"{{target}}.{step_id}.md"
+    return path.read_text(encoding="utf-8")
+
+
+def _front_matter_keys(text: str) -> set[str]:
+    """Dotted keys of the first fenced YAML block, read by indentation; list items end a path."""
+    block = re.search(r"```yaml\n---\n(.*?)\n---\n```", text, re.S)
+    assert block, "no front matter example"
+    keys: set[str] = set()
+    path: list[tuple[int, str]] = []
+    for line in block.group(1).splitlines():
+        match = re.match(r"( *)([a-z_]+):", line)
+        if not match:
+            continue
+        indent = len(match.group(1))
+        path = [(i, k) for i, k in path if i < indent]
+        path.append((indent, match.group(2)))
+        keys.add(".".join(k for _, k in path))
+    return keys
+
+
+@pytest.mark.parametrize("step_id", list(LANES))
+def test_each_lane_text_fits_one_step_and_names_no_skill(step_id: str) -> None:
+    text = _lane_text(step_id)
+    assert len(text.encode()) < STEP_TEXT_LIMIT
+    assert "skill" not in text.lower() and "implementation_target" not in text
+    assert "$CLAIMED_BEAD_ID" in text and "$CLAIMED_ROOT_BEAD_ID" in text
+
+
+@pytest.mark.parametrize("step_id", list(LANES))
+def test_each_lane_closes_with_only_its_own_verdict(step_id: str) -> None:
+    text = _lane_text(step_id)
+    own = LANES[step_id][1]
+    written = set(re.findall(r"--set-metadata 'code_review\.([a-z_]+)=", text))
+    assert own in written
+    assert not written & {verdict for _, verdict in LANES.values()} - {own}
+    if own != "verdict":
+        assert "Leave `code_review.verdict` and `code_review.report_path` to the fix lane." in text
+
+
+@pytest.mark.parametrize("step_id", ["request-code-review", "gap-analysis-review"])
+def test_each_review_lane_shows_complete_review_front_matter(step_id: str) -> None:
+    # Required front matter of gascity's gc.build.review.v1 schema.
+    required = {
+        "schema", "workflow.id", "workflow.formula", "methodology.pack", "methodology.name",
+        "producer.formula", "producer.stage", "producer.attempt", "status", "trace",
+    }
+    text = _lane_text(step_id)
+    assert required <= _front_matter_keys(text)
+    assert f"stage: {step_id}" in text
+    for section in ("## Verdict", "## Findings", "## Verification"):
+        assert section in text
+
+
+@pytest.mark.parametrize("step_id", ["gap-analysis-review", "process-code-review"])
+def test_a_lane_that_adds_a_worktree_removes_it(step_id: str) -> None:
+    # commit-docs refuses a branch any worktree holds, and the fix lane's
+    # worktree holds the build branch.
+    text = _lane_text(step_id)
+    assert "worktree add" in text and "worktree remove" in text
+    assert "--force" not in text
+
+
+def test_lite_build_reviews_through_the_lite_expansion() -> None:
+    steps = {step["id"]: step for step in _toml(PACK / "formulas" / "superpowers-lite-build.formula.toml")["steps"]}
+    review = steps["review"]
+    assert review["expand"] == "superpowers-lite-code-review"
+    assert review["needs"] == ["summarize-implementation"]
+    assert review["expand_vars"] == {"review_mode": "{{review_mode}}", "artifact_path_keys": "gc.build.review_report_path"}
+    assert review["metadata"]["gc.run_target"] == "superpowers-lite.branch-reviewer"
+    assert review["metadata"]["gc.build.artifact_path_keys"] == "gc.build.review_report_path"
+    for step in steps.values():
+        assert "superpowers." not in step["metadata"]["gc.run_target"], step["id"]

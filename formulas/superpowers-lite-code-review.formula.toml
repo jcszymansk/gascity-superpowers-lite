@@ -1,0 +1,77 @@
+description = """
+The whole-branch review of superpowers-lite-build: superpowers-code-review's
+loop with its three lanes on lite agents. The implementation review runs on
+lite-review, the gap analysis on lite-review-cross and the fixes on
+lite-review-fix; the operator steps keep superpowers' texts.
+"""
+formula = "superpowers-lite-code-review"
+type = "expansion"
+version = 1
+contract = "graph.v2"
+
+[vars]
+[vars.artifact_path_keys]
+description = "Comma-separated artifact metadata keys accepted by the terminal review report validator."
+default = "gc.build.review_report_path"
+
+[vars.review_mode]
+description = "Review authority: report, agent, or interactive."
+default = "agent"
+
+# Every step id matches superpowers-code-review's, so the review texts that
+# look up earlier lanes by step id still find them.
+[[template]]
+id = "{target}.setup-superpowers-code-review"
+title = "Prepare the whole-branch review"
+metadata = { "gc.run_target" = "gc.run-operator" }
+description_file = "../assets/workflows/superpowers-code-review/{target}.setup-superpowers-code-review.md"
+
+[[template]]
+id = "{target}.superpowers-code-review-loop"
+title = "Review the branch until both reviewers approve"
+needs = ["{target}.setup-superpowers-code-review"]
+metadata = { "gc.run_target" = "gc.run-operator" }
+description_file = "../assets/workflows/superpowers-code-review/{target}.superpowers-code-review-loop.md"
+
+[template.check]
+max_attempts = 6
+
+[template.check.check]
+mode = "exec"
+path = ".gc/scripts/checks/implementation-review-approved.sh"
+timeout = "10m"
+
+[[template.children]]
+id = "{target}.request-code-review"
+title = "Review the branch's code"
+metadata = { "gc.run_target" = "superpowers-lite.branch-reviewer" }
+description_file = "../assets/workflows/superpowers-lite-code-review/{target}.request-code-review.md"
+
+[[template.children]]
+id = "{target}.gap-analysis-review"
+title = "Check the branch against its requirements"
+metadata = { "gc.run_target" = "superpowers-lite.cross-reviewer" }
+description_file = "../assets/workflows/superpowers-lite-code-review/{target}.gap-analysis-review.md"
+
+[[template.children]]
+id = "{target}.process-code-review"
+title = "Fix what the reviewers require"
+needs = ["{target}.request-code-review", "{target}.gap-analysis-review"]
+condition = "{{review_mode}} != report"
+metadata = { "gc.run_target" = "superpowers-lite.branch-fixer", "gc.continuation_group" = "superpowers-lite-review-fixes" }
+description_file = "../assets/workflows/superpowers-lite-code-review/{target}.process-code-review.md"
+
+[[template]]
+id = "{target}"
+title = "Finalize the whole-branch review"
+needs = ["{target}.superpowers-code-review-loop"]
+metadata = { "gc.run_target" = "gc.run-operator", "gc.build.artifact_schema" = "gc.build.review.v1", "gc.build.artifact_path_keys" = "{artifact_path_keys}" }
+description_file = "../assets/workflows/superpowers-code-review/{target}.md"
+
+[template.check]
+max_attempts = 3
+
+[template.check.check]
+mode = "exec"
+path = ".gc/scripts/checks/build-artifact-valid.sh"
+timeout = "5m"

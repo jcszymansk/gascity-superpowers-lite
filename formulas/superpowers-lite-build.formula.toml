@@ -2,7 +2,8 @@ description = """
 superpowers-build on the superpowers-lite tiered loop: Superpowers brainstorming,
 plan, plan review and decomposition unchanged; each task bead runs
 superpowers-lite-work-item (card cutter, tiered executors and card reviewers,
-compare-and-swap land); one whole-branch review at the end.
+compare-and-swap land); one whole-branch review at the end, on lite's review
+agents (superpowers-lite-code-review).
 """
 formula = "superpowers-lite-build"
 version = 2
@@ -82,6 +83,18 @@ description_file = "../assets/workflows/superpowers-lite-build/implement.md"
 context = "separate"
 formula = "superpowers-lite-work-item"
 member_access = "exclusive"
+
+# superpowers-build's review sends the fix lane to implementation_target, a
+# superpowers agent on the city's default provider. The lite expansion runs
+# all three lanes on lite agents and takes no target. The expansion replaces
+# this step whole, so the step needs no text of its own.
+[[steps]]
+id = "review"
+title = "Review the whole branch on lite's review agents"
+needs = ["summarize-implementation"]
+metadata = { "gc.run_target" = "superpowers-lite.branch-reviewer", "gc.build.artifact_schema" = "gc.build.review.v1", "gc.build.artifact_path_keys" = "gc.build.review_report_path" }
+expand = "superpowers-lite-code-review"
+expand_vars = { review_mode = "{{review_mode}}", artifact_path_keys = "gc.build.review_report_path" }
 
 [[steps]]
 id = "commit-docs"

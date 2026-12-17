@@ -95,6 +95,8 @@ base = "provider:lite-t3"
 base = "provider:lite-t3"
 [providers.lite-review-cross] # second-opinion review, ideally another model family
 base = "provider:lite-t3"
+[providers.lite-review-fix]   # fixes for the whole-branch review (2c)
+base = "provider:lite-t3"
 [providers.lite-ops]          # operator chores, selectors, gates
 base = "provider:lite-t1"
 ```
@@ -167,9 +169,14 @@ that builds launch commands with gc's own `ResolveProvider` and `BuildProviderLa
 | `spec-author` | `lite-plan` | `superpowers.brainstorming` | 2c |
 | `plan-author` | `lite-plan` | `superpowers.writing-plans` | 2b |
 | `plan-reviewer` | `lite-plan` | `superpowers.plan-reviewer` | 2b |
-| `code-reviewer` | `lite-review` | `superpowers.code-reviewer` | 2c |
-| `cross-reviewer` | `lite-review-cross` | | 2c |
+| `branch-reviewer` | `lite-review` | `superpowers.code-reviewer` | 2c, built 2026-12-17 |
+| `cross-reviewer` | `lite-review-cross` | `superpowers.code-quality-reviewer` for the whole-branch gap analysis | 2c, built 2026-12-17 |
+| `branch-fixer` | `lite-review-fix` | `superpowers.implementer` in the review-fix lane | 2c, built 2026-12-17 |
 | `selector` | `lite-ops` | | 4 |
+
+No lite agent takes a superpowers agent's name. superpowers' agents share lite's namespace, so a
+lite `code-reviewer` or `plan-reviewer` fails the city's config as a duplicate agent; the whole-branch
+reviewer became `branch-reviewer` for that reason, and 2b's two plan agents need names of their own.
 
 Prompts for these agents follow four rules:
 
@@ -850,7 +857,8 @@ used its own formulas, not `superpowers-lite-work`, whose drain has the same sha
 ## Phase 2: lite-build on the tiered loop
 
 Status: designed 2026-12-12 against lite `a24c7b3`, superpowers and gascity at `390cac1a`,
-gc 1.5.1. 2a built on 2026-12-12 (not yet run on a real build); 2b and 2c not built.
+gc 1.5.1. 2a built on 2026-12-12 (not yet run on a real build); 2b not built; 2c's whole-branch
+review built on 2026-12-17 (see "2c: the remaining agents"), the rest of 2c not built.
 
 Today `superpowers-lite-build` brainstorms, plans and decomposes as superpowers does, then drains
 the task beads through `superpowers-lite-development`: `superpowers.implementer` on the city's
@@ -980,10 +988,28 @@ design prose, still without code.
 
 ### 2c: the remaining agents
 
-The original phase 2 list: `spec-author`, `code-reviewer` and `cross-reviewer` from the Agents
+The original phase 2 list: `spec-author`, `branch-reviewer` and `cross-reviewer` from the Agents
 table, plus lite agents for the steps still on `gc.task-decomposer` and `gc.run-operator`
 (decompose, summarize-implementation, commit-docs). Tiered implementation needs none of them.
-Schedule it after 2b's measurements.
+Schedule the rest after 2b's measurements.
+
+**Whole-branch review, built 2026-12-17.** paintbrush builds 2 to 4 ran 2a and showed the review
+loop's fix lane on `superpowers.implementer`: superpowers-code-review routes it to the
+`implementation_target` var, which lite-build inherited with superpowers' default. The fixer
+also left its worktree on the build branch, so `commit-docs` failed with `branch_checked_out`
+(build 3). lite-build now overrides `review` to expand `superpowers-lite-code-review`, a copy of
+superpowers-code-review's five template steps with the same ids, checks and conditions:
+
+- the code review runs on `branch-reviewer` (`lite-review`), the gap analysis on `cross-reviewer`
+  (`lite-review-cross`) and the fixes on `branch-fixer` (`lite-review-fix`, a new slot on
+  `lite-t3`); the expansion takes no `implementation_target`;
+- the three lanes get lite texts, each under the step text limit and naming no skill, with
+  superpowers' artifact and verdict contract; setup, loop and finalize keep superpowers' texts;
+- the fixer works in a worktree of its own and removes it before closing, and refuses a branch
+  checked out elsewhere instead of forcing it;
+- the three agents use `gc-role-worker`, an exception to rule 1 under "Agents": their lanes close
+  their own beads with the `code_review.*` keys that gascity's `implementation-review-approved.sh`
+  reads, and no pack command writes those.
 
 ### Rejected
 
