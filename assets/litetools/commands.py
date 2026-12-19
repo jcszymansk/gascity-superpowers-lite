@@ -863,6 +863,14 @@ def cut_card_finish(ctx: Ctx, blocked: str | None) -> Outcome:
 
 MAX_SUBJECT_LENGTH = 72
 
+CO_AUTHOR_PATTERN = re.compile(r"[^<>\n]*[^<>\s] <[^<>\s@]+@[^<>\s@]+>")
+"""``Name <email>``, as git's ``Co-Authored-By`` trailer takes it."""
+
+SUMMARY_TRAILER_PATTERN = re.compile(
+    r"^\s*(co-authored-by|signed-off-by|bead|lite-attempt)\s*:", re.IGNORECASE | re.MULTILINE
+)
+"""A trailer line written into the summary, where git does not read it as a trailer."""
+
 
 def _rejected_attempt(item: Item, ref: CardRef) -> Result[Attempt | None, str]:
     """Return the card's last attempt that was not approved, or None before the first."""
@@ -1091,6 +1099,9 @@ def _attempt_finish_lines() -> list[str]:
         "Write the subject as the repository's documented commit convention says (CONTRIBUTING,",
         "AGENTS.md, CLAUDE.md or the like). If it documents none: imperative mood, first word",
         "lowercase, at most 72 characters, no period at the end, e.g. \"add the row view to the fill\".",
+        "A later round commits only what it changes: its subject names that fix, not the earlier round's.",
+        "To credit a co-author your instructions name, add --co-author 'Name <email>' (repeat for more);",
+        "never write trailers into --summary: attempt-finish writes Bead and Lite-Attempt itself.",
         "If the card cannot be met as written (a done_when command fails without your change or",
         "cannot pass, the card contradicts itself or the code, or it leaves a decision open), run:",
         '  gc superpowers-lite attempt-finish --blocker card --blocked "<what in the card cannot be met>"',
@@ -1177,17 +1188,53 @@ def _check_subject(subject: str) -> Result[str, str]:
     return Ok(text)
 
 
-def _attempt_message(bead_id: str, label: str, subject: str, summary: str) -> str:
+def _check_co_authors(co_authors: tuple[str, ...]) -> Result[tuple[str, ...], str]:
+    """Return the ``--co-author`` values stripped, or why one is not ``Name <email>``."""
+    checked: list[str] = []
+    for raw in co_authors:
+        text = raw.strip()
+        if not CO_AUTHOR_PATTERN.fullmatch(text):
+            return Err(f"--co-author {raw!r} must be one 'Name <email>', for example 'Claude <noreply@anthropic.com>'")
+        checked.append(text)
+    return Ok(tuple(checked))
+
+
+def _check_summary(summary: str) -> Result[str, str]:
+    """Return the summary stripped, or why it holds a trailer that belongs elsewhere.
+
+    A trailer typed into the summary lands mid-message, where git does not
+    read it, and the card reviewer rightly sends the attempt back for it.
+    """
+    text = summary.strip()
+    if not text:
+        return Err("the summary or blocker must not be empty")
+    found = SUMMARY_TRAILER_PATTERN.search(text)
+    if found is not None:
+        key = found.group(1)
+        return Err(
+            f"--summary holds a '{key}:' line, which git would not read as a trailer there. "
+            "Pass co-authors with --co-author 'Name <email>'; attempt-finish writes Bead and Lite-Attempt itself"
+        )
+    return Ok(text)
+
+
+def _attempt_message(bead_id: str, label: str, subject: str, summary: str, co_authors: tuple[str, ...] = ()) -> str:
     """Build an attempt's commit message: the executor's subject, the summary, the trailers.
 
     The ``Bead:`` trailer ties the code to the task's evidence, so the trailers
     sit together in the last paragraph, where git reads them.
     """
-    return f"{subject}\n\n{summary.strip()}\n\nBead: {bead_id}\nLite-Attempt: {label}\n"
+    credits = "".join(f"Co-Authored-By: {who}\n" for who in co_authors)
+    return f"{subject}\n\n{summary.strip()}\n\nBead: {bead_id}\nLite-Attempt: {label}\n{credits}"
 
 
 def attempt_finish(
-    ctx: Ctx, summary: str | None, subject: str | None, blocked: str | None, blocker: Blocker | None
+    ctx: Ctx,
+    summary: str | None,
+    subject: str | None,
+    blocked: str | None,
+    blocker: Blocker | None,
+    co_authors: tuple[str, ...] = (),
 ) -> Outcome:
     """Commit the attempt, write its report and close the attempt step.
 
@@ -1196,6 +1243,7 @@ def attempt_finish(
         subject: The commit subject, required with ``summary``.
         blocked: Why the attempt stopped, when it is blocked.
         blocker: Whether the card or the work blocked it; required with ``blocked``.
+        co_authors: ``Name <email>`` values for ``Co-Authored-By`` trailers, with ``summary`` only.
     """
     if (summary is None) == (blocked is None):
         return Err("pass exactly one of --summary or --blocked")
@@ -1210,6 +1258,15 @@ def attempt_finish(
         )
     if summary is not None and blocker is not None:
         return Err("--blocker goes with --blocked only")
+    if blocked is not None and co_authors:
+        return Err("--co-author goes with --summary only; a blocked attempt commits nothing")
+    if summary is not None:
+        summary_checked = _check_summary(summary)
+        if isinstance(summary_checked, Err):
+            return summary_checked
+    credits = _check_co_authors(co_authors)
+    if isinstance(credits, Err):
+        return credits
     text = (summary if summary is not None else blocked) or ""
     if not text.strip():
         return Err("the summary or blocker must not be empty")
@@ -1234,7 +1291,8 @@ def attempt_finish(
         checked = _check_subject(subject or "")
         if isinstance(checked, Err):
             return checked
-        message = _attempt_message(item.anchor.bead_id, _attempt_label(scope.value.ref, attempt), checked.value, text)
+        label = _attempt_label(scope.value.ref, attempt)
+        message = _attempt_message(item.anchor.bead_id, label, checked.value, text, credits.value)
         made = gitops.commit_all(workdir.value, message)
         if isinstance(made, Err):
             return made

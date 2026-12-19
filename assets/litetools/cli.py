@@ -41,6 +41,13 @@ def _parser() -> argparse.ArgumentParser:
     finish = sub.add_parser("attempt-finish")
     finish.add_argument("--summary", help="what the attempt changed and why")
     finish.add_argument("--subject", help="with --summary: the commit subject, in the repository's commit convention")
+    finish.add_argument(
+        "--co-author",
+        action="append",
+        default=[],
+        metavar="NAME <EMAIL>",
+        help="with --summary: credit a co-author in a Co-Authored-By trailer; repeat for more",
+    )
     finish.add_argument("--blocked", help="why the attempt cannot be finished")
     finish.add_argument(
         "--blocker",
@@ -104,7 +111,9 @@ def _dispatch(ctx: Ctx, args: argparse.Namespace) -> Outcome:
         return commands.cut_card_finish(ctx, args.blocked)
     if args.command == "attempt-finish":
         blocker = Blocker(args.blocker) if args.blocker is not None else None
-        return commands.attempt_finish(ctx, args.summary, args.subject, args.blocked, blocker)
+        return commands.attempt_finish(
+            ctx, args.summary, args.subject, args.blocked, blocker, tuple(args.co_author)
+        )
     if args.command == "run":
         return commands.run(ctx, args.shell_command)
     if args.command == "verdict":

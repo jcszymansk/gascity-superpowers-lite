@@ -1009,6 +1009,70 @@ def test_check_subject_refuses_what_no_convention_takes(subject: str, reason: st
     assert isinstance(checked, Err) and reason in checked.error
 
 
+def test_attempt_message_puts_co_authors_after_the_lite_trailers() -> None:
+    message = commands._attempt_message("st-1", "t1", "add it", "Added it.", ("A B <a@b.c>", "C <c@d.e>"))
+    assert message.endswith("\n\nBead: st-1\nLite-Attempt: t1\nCo-Authored-By: A B <a@b.c>\nCo-Authored-By: C <c@d.e>\n")
+
+
+def test_attempt_finish_writes_co_authors_as_trailers(world: World) -> None:
+    sealed(world)
+    assert world.claim_and_run("s-att", "attempt", "attempt-start", tier="t1").returncode == 0
+    (world.worktree / "src" / "app.txt").write_text("fixed\n")
+    finished = world.run(
+        "attempt-finish", "--subject", "fix the app text", "--summary", "Fixed it.",
+        "--co-author", " Model One <noreply@one.example> ", "--co-author", "Two <t@two.example>",
+    )
+    assert finished.returncode == 0, finished.stderr
+    trailers = git(world.worktree, "log", "-1", "--format=%(trailers:key=Co-Authored-By,valueonly)")
+    assert trailers.splitlines() == ["Model One <noreply@one.example>", "Two <t@two.example>"]
+    assert git(world.worktree, "log", "-1", "--format=%(trailers:key=Bead,valueonly)") == ANCHOR
+    assert attempt_trailer(world.worktree) == "t1"
+
+
+@pytest.mark.parametrize("co_author", ["", "Model One", "<a@b.c>", "Model <not-an-email>", "A <a@b.c>\nB <b@c.d>"])
+def test_check_co_authors_refuses_what_is_not_one_name_and_email(co_author: str) -> None:
+    checked = commands._check_co_authors((co_author,))
+    assert isinstance(checked, Err) and "Name <email>" in checked.error
+
+
+@pytest.mark.parametrize(
+    "summary",
+    [
+        "Fixed it.\nCo-Authored-By: Model <m@x.y>",
+        "Fixed it.\n\nco-authored-by: Model <m@x.y>",
+        "Fixed it.\nBead: st-1",
+        "Fixed it.\n  Signed-off-by: A <a@b.c>",
+        "Lite-Attempt: t1",
+    ],
+)
+def test_check_summary_refuses_trailer_lines(summary: str) -> None:
+    checked = commands._check_summary(summary)
+    assert isinstance(checked, Err) and "--co-author" in checked.error
+
+
+def test_check_summary_takes_prose_that_mentions_trailers() -> None:
+    text = "Kept the Bead: trailer rule. Note: the Co-Authored-By line is the reviewer's concern."
+    assert commands._check_summary(f"  {text}  ") == Ok(text)
+
+
+def test_attempt_finish_refuses_trailers_in_the_summary_and_commits_nothing(world: World) -> None:
+    sealed(world)
+    assert world.claim_and_run("s-att", "attempt", "attempt-start", tier="t1").returncode == 0
+    (world.worktree / "src" / "app.txt").write_text("fixed\n")
+    head = git(world.worktree, "rev-parse", "HEAD")
+    refused = world.run("attempt-finish", "--subject", "fix the app", "--summary", "Fixed.\nCo-Authored-By: M <m@x.y>")
+    assert refused.returncode == 1 and "--co-author" in refused.stderr
+    assert git(world.worktree, "rev-parse", "HEAD") == head
+    assert not (world.card_dir() / "attempts" / "t1" / "report.md").exists()
+
+
+def test_attempt_finish_refuses_a_co_author_on_a_blocked_attempt(world: World) -> None:
+    sealed(world)
+    world.claim_and_run("s-att-t1", "attempt", "attempt-start", tier="t1")
+    refused = world.run("attempt-finish", "--blocker", "work", "--blocked", "stuck", "--co-author", "M <m@x.y>")
+    assert refused.returncode == 1 and "--co-author" in refused.stderr
+
+
 def test_check_subject_takes_72_characters_stripped() -> None:
     assert commands._check_subject(" " + "x" * 72 + " ") == Ok("x" * 72)
 

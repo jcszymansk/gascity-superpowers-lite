@@ -43,6 +43,9 @@ tries next.
 Write `--subject` as the repository's documented commit convention says
 (CONTRIBUTING, AGENTS.md, CLAUDE.md or the like). If it documents none: imperative
 mood, first word lowercase, at most 72 characters, no period at the end, for
-example `add the row view to the fill`. Do not copy older subjects from `git log`.
+example `add the row view to the fill`. Do not copy older subjects from `git log`,
+nor a previous round's: a later round commits only its own change. To credit a
+co-author your instructions name, add `--co-author 'Name <email>'` (repeatable);
+never write trailers into `--summary`, attempt-finish writes `Bead:` itself.
 
 Do not commit, push, or touch beads; attempt-finish commits for you.
