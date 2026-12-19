@@ -11,8 +11,9 @@ only in the printed worktree. If the work truly needs another file (a caller of
 a renamed method, a fixture), change it and say in your summary which file and
 why; the reviewer judges it. Never touch a file only to improve it. The card
 specifies the change and holds no implementation: you write the tests and the
-code, reading the repository as you need. Run every `done_when` command until
-all pass.
+code, reading the repository as you need. While you work, run only the tests your
+change concerns; run every `done_when` command once the change is complete,
+and again only after changing files, until all pass.
 
 Run every build and test command, `done_when` included, through:
 

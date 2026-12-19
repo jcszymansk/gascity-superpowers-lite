@@ -550,6 +550,75 @@ def _prepare(ctx: Ctx, item: Item) -> Result[str, str]:
 # --- base check --------------------------------------------------------------
 
 
+def _proven_file(ctx: Ctx, commit: str, command: str) -> Path:
+    key = hashlib.sha256(f"{commit}\0{command}".encode()).hexdigest()[:32]
+    return ctx.env.city / ".gc" / "runtime" / "superpowers-lite" / "proven" / ctx.env.rig / f"{key}.json"
+
+
+def _record_proven(ctx: Ctx, commit: str, outcomes: tuple[checks.CommandOutcome, ...]) -> None:
+    """Remember which ``done_when`` commands passed at ``commit``, run by lite on a clean worktree.
+
+    A later card starts where the card before it was approved, at the very
+    commit its review just checked, and cards share their slow regression
+    commands (the full test suite, the package build). Remembering the passes
+    lets that card's base check skip them. Failures are never remembered: a
+    failing command always runs again. A lost record only costs a rerun, so
+    a write that fails is logged and ignored.
+    """
+    for outcome in outcomes:
+        if not outcome.passed:
+            continue
+        path = _proven_file(ctx, commit, outcome.command)
+        record = {"commit": commit, "command": outcome.command, "output": outcome.output, "proven_at": _now()}
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_name(path.name + ".tmp")
+            tmp.write_text(json.dumps(record) + "\n", encoding="utf-8")
+            tmp.replace(path)
+        except OSError as error:
+            log.warning("could not remember that %r passed at %s: %s", outcome.command, commit[:12], error)
+            continue
+        log.info("remembered that %r passed at %s", outcome.command, commit[:12])
+
+
+def _proven_pass(ctx: Ctx, commit: str, command: str) -> checks.CommandOutcome | None:
+    """Return ``command``'s remembered pass at ``commit``, or None when lite never saw it pass there."""
+    path = _proven_file(ctx, commit, command)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as error:
+        log.warning("unreadable proven record %s, running the command instead: %s", path, error)
+        return None
+    if not isinstance(data, dict) or data.get("commit") != commit or data.get("command") != command:
+        log.warning("proven record %s names another commit or command; running the command instead", path)
+        return None
+    output = data.get("output")
+    note = f"(passed at {commit[:12]} in an earlier lite check, {data.get('proven_at', '?')}; not run again)"
+    return checks.CommandOutcome(command, 0, f"{note}\n{output if isinstance(output, str) else ''}")
+
+
+def _base_plan(
+    ctx: Ctx, workdir: Path, head: str, card: cards.Card
+) -> tuple[dict[str, checks.CommandOutcome | None], donewhen.Spec | None]:
+    """Split ``card``'s ``done_when`` at ``head`` into remembered passes and the run of the rest.
+
+    Returns:
+        Each command's remembered pass, or None for one that must run, and the
+        run of those (None when every command already passed at ``head``).
+    """
+    proven = {command: _proven_pass(ctx, head, command) for command in card.done_when}
+    remaining = tuple(command for command in card.done_when if proven[command] is None)
+    if len(remaining) < len(card.done_when):
+        log.info(
+            "base %s: %d of %d done_when commands already passed there",
+            head[:12], len(card.done_when) - len(remaining), len(card.done_when),
+        )
+    spec = donewhen.Spec(head, remaining, workdir, DONE_WHEN_TIMEOUT_SECONDS) if remaining else None
+    return proven, spec
+
+
 def _base_check(
     ctx: Ctx, workdir: Path, head: str, card: cards.Card, state: donewhen.State
 ) -> Result[checks.CheckResult | None, str]:
@@ -557,21 +626,27 @@ def _base_check(
 
     The run happens in the item worktree, which must sit at ``head`` and be
     clean; it is reset to ``head`` afterwards, since builds leave products.
+    A command lite already saw pass at ``head`` is not run again.
 
     Returns:
         The base check, or None while the commands still run (a later call attaches).
     """
-    spec = donewhen.Spec(head, card.done_when, workdir, DONE_WHEN_TIMEOUT_SECONDS)
-    waited = donewhen.await_outcomes(state, spec, ctx.env.verify_wait_seconds)
-    if isinstance(waited, Err):
-        return waited
-    if waited.value is None:
-        log.info("done_when at the base %s still running in %s", head[:12], state.root)
-        return Ok(None)
-    restored = gitops.reset_to(workdir, head)
-    if isinstance(restored, Err):
-        return restored
-    result = checks.base_check(waited.value, card.baseline(), DONE_WHEN_TIMEOUT_SECONDS)
+    proven, spec = _base_plan(ctx, workdir, head, card)
+    ran: dict[str, checks.CommandOutcome] = {}
+    if spec is not None:
+        waited = donewhen.await_outcomes(state, spec, ctx.env.verify_wait_seconds)
+        if isinstance(waited, Err):
+            return waited
+        if waited.value is None:
+            log.info("done_when at the base %s still running in %s", head[:12], state.root)
+            return Ok(None)
+        restored = gitops.reset_to(workdir, head)
+        if isinstance(restored, Err):
+            return restored
+        _record_proven(ctx, head, waited.value)
+        ran = {outcome.command: outcome for outcome in waited.value}
+    outcomes = tuple(proven[command] or ran[command] for command in card.done_when)
+    result = checks.base_check(outcomes, card.baseline(), DONE_WHEN_TIMEOUT_SECONDS)
     log.info("base check at %s: %s", head[:12], "pass" if result.passed else "; ".join(result.details))
     return Ok(result)
 
@@ -797,14 +872,14 @@ def cut_card_finish(ctx: Ctx, blocked: str | None) -> Outcome:
     if isinstance(head, Err):
         return head
     base_state = donewhen.State(layout.card(CardRef(1, len(parsed), False)).base_dir())
-    base_spec = donewhen.Spec(head.value, parsed[0].done_when, workdir.value, DONE_WHEN_TIMEOUT_SECONDS)
+    _, base_spec = _base_plan(ctx, workdir.value, head.value, parsed[0])
     # The base run leaves build output in the worktree, which the quote check
     # would take for the cutter's writes. A run in progress is waited for, and
     # quotes are checked once it has finished and the worktree is reset; what
     # a finished run left is cleared before the check.
-    in_progress = donewhen.running(base_state, base_spec, time.time())
+    in_progress = base_spec is not None and donewhen.running(base_state, base_spec, time.time())
     if not in_progress:
-        if donewhen.started(base_state, base_spec):
+        if base_spec is not None and donewhen.started(base_state, base_spec):
             cleared = gitops.reset_to(workdir.value, head.value)
             if isinstance(cleared, Err):
                 return cleared
@@ -1801,6 +1876,9 @@ def _verify(ctx: Ctx, item: Item) -> Outcome:
             log.info("done_when for %s %s still running", item.anchor.bead_id, attempt.key)
             return Ok(Done(_still_running_text(state)))
         results.append(waited.value)
+        finished = donewhen.outcomes(state, spec)
+        if finished is not None:
+            _record_proven(ctx, head.value, finished)
         timed = _record_done_when_time(ctx, item.anchor, records, state, spec)
         if isinstance(timed, Err):
             return timed

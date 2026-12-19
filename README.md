@@ -114,11 +114,15 @@ Each bead becomes one item, run by the pack's own agents, each step in a fresh s
    bead and the worktree at `HEAD`, because cutters otherwise go looking for earlier cards and
    solutions on disk. `cut-card-finish` runs the first card's `done_when` at `HEAD` and refuses a
    command that fails there unless the card's `## Baseline` says why (the test it runs is new in
-   the card); a later card gets the same check on its own base before its first attempt.
+   the card); a later card gets the same check on its own base before its first attempt. That base
+   is the commit the previous card's review just checked, so a command lite saw pass at that commit
+   (the full test suite, the package build) is not run again; passes are remembered per rig and
+   commit under `$GC_CITY/.gc/runtime/superpowers-lite/proven/`, failures never.
 3. `executor-t1` does the first card in the worktree. The pack command it finishes with commits the work
    under a subject the executor writes in the repository's documented commit convention (imperative,
    lowercase, at most 72 characters when none is documented), with a `Bead: <id>` trailer and a
-   `Lite-Attempt` trailer naming the attempt (`t1`, or `2/3 t1` on a card of a split item).
+   `Lite-Attempt` trailer naming the attempt (`t1`, or `2/3 t1` on a card of a split item), plus a
+   `Co-Authored-By` trailer for each `--co-author 'Name <email>'` it passes.
 4. The card reviewer of the attempt's tier (`card-reviewer-t1`, `-t2` or `-t3`) runs the checks,
    then reviews the diff against the card. The checks fail an
    attempt whose report is missing, whose executor reported a blocker, or that leaves uncommitted

@@ -15,7 +15,9 @@ from typing import Any
 import pytest
 
 from litetools import card as cards
-from litetools import commands
+from litetools import checks, commands
+from litetools.context import load_env
+from litetools.gc import Gc
 from litetools.ladder import Tier, first_attempt
 from litetools.result import Err, Ok
 
@@ -817,6 +819,58 @@ def test_a_later_card_explained_by_its_baseline_starts_for_the_executor(world: W
     assert "Lite closed this attempt" not in started.stdout
     assert world.meta("s-att-c2")["lite.attempt_started"] == "true"
     assert (world.card_dir(2) / "base" / "result.json").exists()
+
+
+def with_shared_check(card: str, test_command: str, shared: str) -> str:
+    """``card`` with ``shared`` (a slow regression check every card runs) before its own test command."""
+    return card.replace(f'done_when = ["{test_command}"]', f"done_when = [{json.dumps(shared)}, \"{test_command}\"]")
+
+
+def test_a_later_card_does_not_rerun_at_its_base_what_the_last_review_saw_pass_there(world: World) -> None:
+    shared = f"echo ran >> {world.tmp / 'shared_runs'}"
+    prepared(world)
+    world.draft(1).write_text(with_shared_check(CARD, "grep -q fixed src/app.txt", shared))
+    world.draft(2).write_text(with_shared_check(CARD_2, "grep -q polished src/app.txt", shared))
+    assert world.claim_and_run("s-cut", "cut-card", "cut-card-finish").returncode == 0
+    counted = lambda: len((world.tmp / "shared_runs").read_text().splitlines())  # noqa: E731
+    assert counted() == 1  # card 1's base
+    commit = pass_first_card(world)
+    assert counted() == 2  # card 1's review, at the commit card 2 starts from
+    started = world.claim_and_run("s-att-c2", "attempt", "attempt-start", tier="t1")
+    assert started.returncode == 0, started.stderr
+    assert "Lite closed this attempt" not in started.stdout
+    assert counted() == 2
+    base_run = json.loads((world.card_dir(2) / "base" / "result.json").read_text())
+    assert base_run["head"] == commit and base_run["commands"] == ["grep -q polished src/app.txt"]
+
+
+def test_a_remembered_pass_is_judged_against_the_baseline_like_a_run(world: World) -> None:
+    shared = f"echo ran >> {world.tmp / 'shared_runs'}"
+    prepared(world)
+    world.draft(1).write_text(with_shared_check(CARD, "grep -q fixed src/app.txt", shared))
+    claims_failure = with_shared_check(CARD_2, "grep -q polished src/app.txt", shared) + f"- `{shared}`: it is new.\n"
+    world.draft(2).write_text(claims_failure)
+    assert world.claim_and_run("s-cut", "cut-card", "cut-card-finish").returncode == 0
+    pass_first_card(world)
+    started = world.claim_and_run("s-att-c2", "attempt", "attempt-start", tier="t1")
+    assert started.returncode == 0, started.stderr
+    assert "Lite closed this attempt" in started.stdout
+    assert "passes there, so it proves nothing" in started.stdout
+
+
+def test_record_proven_keeps_only_passes_and_reads_them_back_for_that_commit(world: World) -> None:
+    env = load_env({"GC_CITY": str(world.city), "GC_RIG": "st", "GC_RIG_ROOT": str(world.rig),
+                    "GC_PACK_DIR": str(PACK), "GC_SESSION_ID": ME})
+    assert isinstance(env, Ok)
+    ctx = commands.Ctx(env.value, Gc(str(FAKE_GC), {}, "st"))
+    commands._record_proven(ctx, "c0ffee", (
+        checks.CommandOutcome("make test", 0, "ok"),
+        checks.CommandOutcome("make lint", 1, "bad"),
+    ))
+    remembered = commands._proven_pass(ctx, "c0ffee", "make test")
+    assert remembered is not None and remembered.passed and remembered.output.endswith("ok")
+    assert commands._proven_pass(ctx, "c0ffee", "make lint") is None
+    assert commands._proven_pass(ctx, "beef", "make test") is None
 
 
 def card_blocked(world: World) -> None:

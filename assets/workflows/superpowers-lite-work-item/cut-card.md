@@ -28,11 +28,13 @@ Write one card per file, `1.md`, `2.md` and so on, in the printed directory:
   that sweeps many files. Files an attempt changes outside the list go to the
   reviewer.
 - `done_when`: shell commands, run from the worktree root, that pass only when
-  the card's work is done. When the bead lists its own done-when commands, the
-  last card uses exactly those. Otherwise use as few as prove it, usually one
-  run of the project's build tool that builds, lints and runs the full test
-  suite (which includes the new tests). Every command starts a fresh process,
-  so a separate run per test class repeats the whole build. A recursive grep
+  the card's work is done. Each runs at the base, in every attempt and in
+  review, so use as few as prove it, usually one run of the project's build
+  tool that builds, lints and runs the full test suite. A run per test class
+  repeats the build; never list two that run the same tests (a test run and a
+  package build that runs them again): keep the one that proves more. A card
+  that changes only documents runs no build or tests. The bead's own
+  done-when commands bind the last card, less such repeats. A recursive grep
   needs `-I` (or `--include=` globs): repositories keep prebuilt binaries that
   still hold the strings a "these are gone" check looks for, and a card that
   greps them is refused.
