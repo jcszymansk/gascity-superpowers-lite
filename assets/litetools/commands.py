@@ -1151,6 +1151,64 @@ def run(ctx: Ctx, command: str) -> Outcome:
     return Ok(Done("\n".join([head, "", outcome.output])))
 
 
+LONG_RUN_TIMEOUT_SECONDS = 60 * 60
+"""A long-run command may chain a whole verification (tests, package build, flake checks)."""
+
+
+def long_run_state(ctx: Ctx, workdir: Path, command: str) -> donewhen.State:
+    """Return where the runs of ``command`` in ``workdir`` keep their state, whichever session asks."""
+    key = hashlib.sha256(f"{workdir}\0{command}".encode()).hexdigest()[:16]
+    return donewhen.State(ctx.env.city / ".gc" / "runtime" / "superpowers-lite" / "long-runs" / key)
+
+
+def long_run(ctx: Ctx, command: str, workdir: Path) -> Outcome:
+    """Run a long command in ``workdir`` in a runner that outlives the session, for any agent.
+
+    ``run`` serves an executor's claimed attempt. Every other agent (a finisher,
+    a branch reviewer) that runs a build or a test suite longer than its shell
+    tool waits needs the same protection: gc restarts a session that sits idle
+    at its prompt while it holds a step, and the restart killed whatever the
+    session left in the background. A call waits under two minutes; a later
+    call with the same command in the same directory, from any session,
+    attaches to the run instead of starting another. The run is keyed to the
+    directory's ``HEAD`` too, so a new commit starts afresh. A finished run is
+    reported once; the next call starts afresh.
+    """
+    if not command.strip():
+        return Err("long-run needs a command")
+    if not workdir.is_dir():
+        return Err(f"long-run: {workdir} is not a directory")
+    head = gitops.git(workdir, "rev-parse", "HEAD")
+    state = long_run_state(ctx, workdir, command)
+    spec = donewhen.Spec(head.value if isinstance(head, Ok) else "", (command,), workdir, LONG_RUN_TIMEOUT_SECONDS)
+    log.info("long-run in %s at %s: %s", workdir, spec.head[:12] or "no commit", command)
+    waited = donewhen.await_outcomes(state, spec, ctx.env.verify_wait_seconds)
+    if isinstance(waited, Err):
+        return waited
+    if waited.value is None:
+        return Ok(Done(_long_run_still_running_text(command, state)))
+    outcome = waited.value[0]
+    donewhen.forget(state)
+    if outcome.exit_code is None:
+        head_line = f"Timed out after {LONG_RUN_TIMEOUT_SECONDS}s: {command}"
+    else:
+        head_line = f"Exit {outcome.exit_code}{' (passed)' if outcome.passed else ' (failed)'}: {command}"
+    return Ok(Done("\n".join([head_line, "", outcome.output])))
+
+
+def _long_run_still_running_text(command: str, state: donewhen.State) -> str:
+    return "\n".join(
+        [
+            f"Still running in the background, and it survives this session: {command}",
+            f"Its log: {state.log_file}",
+            "Run the same `gc superpowers-lite long-run` again now, from the same directory, and keep",
+            "doing so until it prints the exit status. Do not end your turn while it runs: gc restarts",
+            "a session that sits idle at its prompt while it holds a step, and a restarted session",
+            "that runs the same line attaches to this run instead of starting over.",
+        ]
+    )
+
+
 def _run_still_running_text(command: str, state: donewhen.State) -> str:
     return "\n".join(
         [

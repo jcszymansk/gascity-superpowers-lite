@@ -961,6 +961,43 @@ def test_run_needs_a_claimed_attempt_and_a_command(world: World) -> None:
     assert empty.returncode == 1 and "run needs a command" in empty.stderr
 
 
+def test_long_run_needs_no_claim_and_runs_in_the_given_directory(world: World) -> None:
+    failed = world.run("long-run", "--dir", str(world.rig), "pwd && exit 3")
+    assert failed.returncode == 0, failed.stderr
+    assert failed.stdout.startswith("Exit 3 (failed): pwd && exit 3")
+    assert str(world.rig) in failed.stdout
+    passed = world.run("long-run", "--dir", str(world.rig), "echo fine")
+    assert passed.stdout.startswith("Exit 0 (passed): echo fine") and "fine" in passed.stdout
+
+
+def test_long_run_attaches_across_sessions_and_reports_once(world: World) -> None:
+    counter = world.tmp / "long_count"
+    command = f"sleep 2 && echo ran >> {counter} && echo done"
+    first = world.run("long-run", "--dir", str(world.rig), command, env={**SHORT_WAIT, "GC_SESSION_ID": "first"})
+    assert first.returncode == 0, first.stderr
+    assert first.stdout.startswith("Still running") and "Do not end your turn" in first.stdout
+    second = world.run("long-run", "--dir", str(world.rig), command, env={"GC_SESSION_ID": "restarted"})
+    assert second.stdout.startswith("Exit 0 (passed)") and "done" in second.stdout
+    assert counter.read_text().splitlines() == ["ran"]
+    world.run("long-run", "--dir", str(world.rig), command)
+    assert counter.read_text().splitlines() == ["ran", "ran"]
+
+
+def test_long_run_keeps_runs_in_different_directories_apart(world: World) -> None:
+    other = world.tmp / "elsewhere"
+    other.mkdir()
+    here = world.run("long-run", "--dir", str(world.rig), "pwd")
+    there = world.run("long-run", "--dir", str(other), "pwd")
+    assert str(world.rig) in here.stdout and str(other) in there.stdout
+
+
+def test_long_run_needs_a_command_and_a_directory(world: World) -> None:
+    empty = world.run("long-run", "--dir", str(world.rig), "  ")
+    assert empty.returncode == 1 and "long-run needs a command" in empty.stderr
+    missing = world.run("long-run", "--dir", str(world.tmp / "nowhere"), "true")
+    assert missing.returncode == 1 and "not a directory" in missing.stderr
+
+
 def test_attempt_finish_commits_and_reports(world: World) -> None:
     sealed(world)
     attempted(world, "t1", "fixed\n")

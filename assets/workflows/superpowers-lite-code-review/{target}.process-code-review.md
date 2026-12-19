@@ -17,9 +17,17 @@ with the evidence. Optional findings are yours to take or leave, with a reason
 either way. Work on the review branch in a directory of your own:
 
 ```bash
-WT=$(mktemp -d)
-git -C "$GC_RIG_ROOT" worktree add "$WT" <review branch>
+WT="/tmp/lite-review-$CLAIMED_BEAD_ID"
+[ -d "$WT" ] || git -C "$GC_RIG_ROOT" worktree add "$WT" <review branch>
 ```
+
+Run every build and test through `gc superpowers-lite long-run --dir "$WT" '<command>'`.
+It runs the command in a process that survives this session and returns within
+two minutes; while it says the command still runs, run the same line again at
+once, until it prints the exit status. Never end your turn while a command
+runs, nor leave one in the background to wait for it: gc restarts a session
+that sits idle at its prompt while it holds this step, and the restart kills
+background jobs. A restarted session finds the same `$WT` and the same run.
 
 If git refuses because the branch is checked out elsewhere, close with
 `gc.outcome=fail` and that error as `gc.failure_reason`; never force it.

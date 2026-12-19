@@ -13,11 +13,19 @@ command or artifact supports. To run a build or a test, check the branch out
 detached in a directory of your own, and remove it before closing:
 
 ```bash
-WT=$(mktemp -d)
-git -C "$GC_RIG_ROOT" worktree add --detach "$WT" <review branch>
+WT="/tmp/lite-review-$CLAIMED_BEAD_ID"
+[ -d "$WT" ] || git -C "$GC_RIG_ROOT" worktree add --detach "$WT" <review branch>
 # build and test in "$WT"
 git -C "$GC_RIG_ROOT" worktree remove "$WT"
 ```
+
+Run every build and test through `gc superpowers-lite long-run --dir "$WT" '<command>'`.
+It runs the command in a process that survives this session and returns within
+two minutes; while it says the command still runs, run the same line again at
+once, until it prints the exit status. Never end your turn while a command
+runs, nor leave one in the background to wait for it: gc restarts a session
+that sits idle at its prompt while it holds this step, and the restart kills
+background jobs. A restarted session finds the same `$WT` and the same run.
 
 Give every finding an id (GAP-1, GAP-2, ...), a severity (required or
 optional), the requirement it concerns, and the file, command or artifact

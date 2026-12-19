@@ -5,7 +5,16 @@ The workflow root is the bead `$CLAIMED_ROOT_BEAD_ID`.
 Read the code-review context at workflow root metadata
 `gc.build.code_review_context_path`. It names the review branch, its commits
 and changed files, and the requirements, plan and decomposition. Read the
-code at the branch tip with `git show` and `git diff`.
+code at the branch tip with `git show` and `git diff`. Should you build or
+test, do it in a detached worktree at `WT="/tmp/lite-review-$CLAIMED_BEAD_ID"`
+(add it only if missing, remove it before closing), and
+run every build and test through `gc superpowers-lite long-run --dir "$WT" '<command>'`.
+It runs the command in a process that survives this session and returns within
+two minutes; while it says the command still runs, run the same line again at
+once, until it prints the exit status. Never end your turn while a command
+runs, nor leave one in the background to wait for it: gc restarts a session
+that sits idle at its prompt while it holds this step, and the restart kills
+background jobs. A restarted session finds the same `$WT` and the same run.
 
 Each task was reviewed alone against its card. Look above all for what only
 shows across tasks: pieces that do not fit together, duplicated helpers, a

@@ -384,4 +384,38 @@ def test_lite_build_reviews_through_the_lite_expansion() -> None:
     assert review["metadata"]["gc.run_target"] == "superpowers-lite.branch-reviewer"
     assert review["metadata"]["gc.build.artifact_path_keys"] == "gc.build.review_report_path"
     for step in steps.values():
-        assert "superpowers." not in step["metadata"]["gc.run_target"], step["id"]
+        if step["id"] != "finalize":
+            assert "superpowers." not in step["metadata"]["gc.run_target"], step["id"]
+
+
+def test_lite_build_finalize_keeps_superpowers_step_and_adds_the_long_run_rule() -> None:
+    steps = {step["id"]: step for step in _toml(PACK / "formulas" / "superpowers-lite-build.formula.toml")["steps"]}
+    finalize = steps["finalize"]
+    assert finalize["needs"] == ["review"]
+    assert finalize["metadata"] == {
+        "gc.run_target": "superpowers.finisher",
+        "gc.build.artifact_schema": "gc.build.final-report.v1",
+        "gc.build.artifact_path_keys": "gc.build.final_report_path",
+    }
+    assert finalize["check"] == {
+        "max_attempts": 3,
+        "check": {"mode": "exec", "path": ".gc/scripts/checks/build-artifact-valid.sh", "timeout": "5m"},
+    }
+    text = (PACK / "formulas" / finalize["description_file"]).resolve().read_text(encoding="utf-8")
+    assert len(text.encode()) < STEP_TEXT_LIMIT
+    flat = " ".join(text.split())
+    assert "gc superpowers-lite long-run --dir" in flat and "Never end your turn while a command runs" in flat
+    assert "/tmp/lite-finish-$CLAIMED_BEAD_ID" in text
+    # superpowers' own instructions stay whole around the added rule.
+    assert text.startswith("Use the assigned Superpowers branch-finalization skill")
+    assert "gc.build.implementation-summary.v1" in text and "Artifact validation:" in text
+
+
+@pytest.mark.parametrize("step_id", list(LANES))
+def test_each_lane_runs_long_commands_through_long_run_in_a_fixed_worktree(step_id: str) -> None:
+    text = _lane_text(step_id)
+    flat = " ".join(text.split())
+    assert "gc superpowers-lite long-run --dir \"$WT\"" in text
+    assert "Never end your turn while a command runs" in flat
+    assert 'WT="/tmp/lite-review-$CLAIMED_BEAD_ID"' in text
+    assert "mktemp" not in text

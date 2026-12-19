@@ -96,6 +96,25 @@ metadata = { "gc.run_target" = "superpowers-lite.branch-reviewer", "gc.build.art
 expand = "superpowers-lite-code-review"
 expand_vars = { review_mode = "{{review_mode}}", artifact_path_keys = "gc.build.review_report_path" }
 
+# superpowers-build's finalize text, plus the long-run rule: the finisher
+# runs the whole test suite and package build, longer than its shell tool
+# waits, and gc restarted it 30 times on Paintbrush build 6 while it waited
+# at its prompt. A child step replaces the parent's whole, check included.
+[[steps]]
+id = "finalize"
+title = "Superpowers finish branch"
+needs = ["review"]
+metadata = { "gc.run_target" = "superpowers.finisher", "gc.build.artifact_schema" = "gc.build.final-report.v1", "gc.build.artifact_path_keys" = "gc.build.final_report_path" }
+description_file = "../assets/workflows/superpowers-lite-build/finalize.md"
+
+[steps.check]
+max_attempts = 3
+
+[steps.check.check]
+mode = "exec"
+path = ".gc/scripts/checks/build-artifact-valid.sh"
+timeout = "5m"
+
 [[steps]]
 id = "commit-docs"
 title = "Commit the build's lasting documents to its branch"

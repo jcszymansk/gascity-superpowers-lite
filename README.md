@@ -308,10 +308,16 @@ agents share lite's namespace, so no lite agent may take a superpowers agent's n
 Agents never run `bd`, `git commit` or `git push`, and never type a bead id. Each step's text names
 `gc superpowers-lite <command>`, which finds the agent's claimed step, does the work, records the
 result and closes the step: `claim`, `prepare-worktree`, `cut-card-start`, `cut-card-finish`,
-`attempt-start`, `attempt-finish`, `run`, `verify`, `verdict`, `approval`, `land` and `close-anchor`.
+`attempt-start`, `attempt-finish`, `run`, `verify`, `verdict`, `approval`, `land` and `close-anchor`,
+plus `long-run` for agents outside the loop.
 Executors run builds and tests through `run '<command>'`, and `verify` runs `done_when`, in a runner
 that outlives the agent's session and is waited for in calls under two minutes, because gc drains
-a session that sits idle at its prompt while it holds a step. The code is in `assets/litetools/`; every command logs to
+a session that sits idle at its prompt while it holds a step. `long-run '<command>'` gives the same
+runner to agents that hold no lite step: the finisher, whose `finalize` text lite-build overrides
+for it, and the three whole-branch review lanes. It needs no claim, runs in the current directory
+or `--dir`, and a restarted session that repeats the line attaches to the run still going. On
+Paintbrush build 6, before it existed, gc restarted the finisher 30 times in 100 minutes, each
+restart killing the test suite it had left running in the background. The code is in `assets/litetools/`; every command logs to
 `$GC_CITY/.gc/runtime/superpowers-lite/commands.log`.
 
 Tests: `uv sync`, then `uv run pytest` and `uv run mypy`. `tests/step-blocks.test.sh` runs the
